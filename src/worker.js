@@ -181,18 +181,43 @@ function spMenu(isAdmin=false, siteUrl='') {
   return spKeyboard(rows);
 }
 function spApiBase(env) { return String(env.SOROUSH_API_BASE || 'https://api.splus.ir/bot').replace(/\/+$/,''); }
+
 async function spApi(env, method, payload={}) {
-  const token=String(env.SOROUSH_BOT_TOKEN||'').trim();
-  if(!token) throw new Error('SOROUSH_BOT_TOKEN تنظیم نشده است.');
-  const response=await fetch(`${spApiBase(env)}/${token}/${method}`,{
-    method:'POST',headers:{'Content-Type':'application/json','User-Agent':'PaygahMaliSoroushBot/1.0'},
-    body:JSON.stringify(payload)
+  const token = String(env.SOROUSH_BOT_TOKEN || '').trim();
+  if (!token) throw new Error('SOROUSH_BOT_TOKEN تنظیم نشده است.');
+
+  // آدرس صحیح: /bot + TOKEN + /METHOD
+  const url = `${spApiBase(env)}${token}/${method}`;
+
+  const isGet = method === 'getMe';
+
+  const response = await fetch(url, {
+    method: isGet ? 'GET' : 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'User-Agent': 'PaygahMaliSoroushBot/1.0'
+    },
+    ...(isGet ? {} : { body: JSON.stringify(payload) })
   });
-  const raw=await response.text(); let body;
-  try { body=JSON.parse(raw); } catch { throw new Error(`پاسخ نامعتبر سروش در ${method} (HTTP ${response.status})`); }
-  if(!response.ok || (body.ok ?? body.OK)!==true) throw new Error(`Soroush ${method}: ${body.description||body.message||'درخواست ناموفق بود.'} (HTTP ${response.status})`);
+
+  const raw = await response.text();
+  let body;
+
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    throw new Error(`پاسخ نامعتبر سروش در ${method} (HTTP ${response.status})`);
+  }
+
+  if (!response.ok || (body.ok ?? body.OK) !== true) {
+    throw new Error(
+      `Soroush ${method}: ${body.description || body.message || 'درخواست ناموفق بود.'} (HTTP ${response.status})`
+    );
+  }
+
   return body.result ?? body.data ?? {};
 }
+
 async function spSend(env,chatId,text,replyMarkup) {
   const payload={chat_id:String(chatId),text:String(text)}; if(replyMarkup) payload.reply_markup=replyMarkup;
   return spApi(env,'sendMessage',payload);
