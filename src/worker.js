@@ -152,6 +152,208 @@ app.get('/api/admin/template',requireAdmin,c=>{const wb=XLSX.utils.book_new(),ws
 app.get('/api/admin/export-debts',requireAdmin,async c=>{const rows=await all(db(c),`SELECT p.full_name AS 'نام',p.phone AS 'شماره موبایل',e.title AS 'برنامه',CASE WHEN e.is_legacy=1 THEN NULL ELSE e.event_date END AS 'تاریخ',d.amount AS 'مبلغ بدهی',d.paid_amount AS 'پرداخت شده',d.amount-d.paid_amount AS 'مانده',d.note AS 'توضیحات' FROM debts d JOIN people p ON p.id=d.person_id JOIN events e ON e.id=d.event_id ORDER BY p.full_name`);const ws=XLSX.utils.json_to_sheet(rows),wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'گزارش بدهی‌ها');const bytes=XLSX.write(wb,{type:'array',bookType:'xlsx'});return new Response(bytes,{headers:{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename=debts-report.xlsx'}});});
 app.get('/api/admin/login-history',requireAdmin,async c=>json(c,await all(db(c),`SELECT h.id,p.full_name,p.phone,h.logged_at FROM login_history h JOIN people p ON p.id=h.person_id ORDER BY h.logged_at DESC LIMIT 500`)));
 
+// ---------------- Soroush Plus bot (Cloudflare Workers + D1) ----------------
+const spDigits = value => String(value ?? '')
+  .replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
+  .replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+const spFa = value => spDigits(value).replace(/[0-9]/g, d => '۰۱۲۳۴۵۶۷۸۹'[Number(d)]);
+const spMoney = value => spFa(Math.round(Number(value) || 0).toLocaleString('en-US')) + ' تومان';
+function spJalali(value) {
+  if (!value) return 'ثبت نشده';
+  try {
+    const [gy,gm,gd] = String(value).slice(0,10).split('-').map(Number);
+    const gdm=[0,31,59,90,120,151,181,212,243,273,304,334], gy2=gm>2?gy+1:gy;
+    let days=355666+365*gy+Math.floor((gy2+3)/4)-Math.floor((gy2+99)/100)+Math.floor((gy2+399)/400)+gd+gdm[gm-1];
+    let jy=-1595+33*Math.floor(days/12053); days%=12053; jy+=4*Math.floor(days/1461); days%=1461;
+    if(days>365){jy+=Math.floor((days-1)/365);days=(days-1)%365;}
+    const jm=days<186?1+Math.floor(days/31):7+Math.floor((days-186)/30);
+    const jd=days<186?1+days%31:1+(days-186)%30;
+    return spFa(`${String(jy).padStart(4,'0')}/${String(jm).padStart(2,'0')}/${String(jd).padStart(2,'0')}`);
+  } catch { return String(value); }
+}
+function spKeyboard(rows) {
+  return {inline_keyboard:rows.map(row=>row.map(([text,data,url])=>url?({text,url}):({text,callback_data:data})))};
+}
+function spMenu(isAdmin=false, siteUrl='') {
+  const rows=[[['💳 مشاهده بدهی من','my_debts'],['🔄 بروزرسانی','refresh']]];
+  if(isAdmin) rows.push([['📊 مجموع بدهی کل','admin_total']]);
+  rows.push([['🌐 ورود به سایت',null,siteUrl],['🚪 خروج','logout']]);
+  return spKeyboard(rows);
+}
+function spApiBase(env) { return String(env.SOROUSH_API_BASE || 'https://api.splus.ir/bot').replace(/\/+$/,''); }
+async function spApi(env, method, payload={}) {
+  const token=String(env.SOROUSH_BOT_TOKEN||'').trim();
+  if(!token) throw new Error('SOROUSH_BOT_TOKEN تنظیم نشده است.');
+  const response=await fetch(`${spApiBase(env)}/${token}/${method}`,{
+    method:'POST',headers:{'Content-Type':'application/json','User-Agent':'PaygahMaliSoroushBot/1.0'},
+    body:JSON.stringify(payload)
+  });
+  const raw=await response.text(); let body;
+  try { body=JSON.parse(raw); } catch { throw new Error(`پاسخ نامعتبر سروش در ${method} (HTTP ${response.status})`); }
+  if(!response.ok || (body.ok ?? body.OK)!==true) throw new Error(`Soroush ${method}: ${body.description||body.message||'درخواست ناموفق بود.'} (HTTP ${response.status})`);
+  return body.result ?? body.data ?? {};
+}
+async function spSend(env,chatId,text,replyMarkup) {
+  const payload={chat_id:String(chatId),text:String(text)}; if(replyMarkup) payload.reply_markup=replyMarkup;
+  return spApi(env,'sendMessage',payload);
+}
+async function spDeleteIncoming(env,chatId,messageId) {
+  if(!messageId)return;
+  try { await spApi(env,'deleteMessage',{chat_id:String(chatId),message_id:Number(messageId)}); }
+  catch(e){console.warn('Soroush could not delete sensitive incoming message:',e.message);}
+}
+async function spSetFlow(env,chatId,step,phone=null) {
+  await run(env.DB,`INSERT INTO soroush_bot_links(chat_id,flow_step,pending_phone,flow_expires_at,updated_at)
+    VALUES(?,?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET person_id=NULL,flow_step=excluded.flow_step,
+    pending_phone=excluded.pending_phone,flow_expires_at=excluded.flow_expires_at,updated_at=excluded.updated_at`,
+    String(chatId),step,phone,new Date(Date.now()+10*60*1000).toISOString(),nowIso());
+}
+async function spClearFlow(env,chatId) {
+  await run(env.DB,'UPDATE soroush_bot_links SET flow_step=NULL,pending_phone=NULL,flow_expires_at=NULL,updated_at=? WHERE chat_id=?',nowIso(),String(chatId));
+}
+async function spGetLink(env,chatId) {
+  const row=await first(env.DB,`SELECT l.chat_id,l.person_id,l.pending_phone,l.flow_step,l.flow_expires_at,l.failed_attempts,l.locked_until,
+    p.full_name,p.phone,p.is_admin,p.role,p.must_change_password,p.active
+    FROM soroush_bot_links l LEFT JOIN people p ON p.id=l.person_id WHERE l.chat_id=?`,String(chatId));
+  if(!row)return null;
+  if(!row.person_id||!row.active)return {...row,user:null};
+  return {...row,user:{id:row.person_id,name:row.full_name,phone:row.phone,role:(row.is_admin||row.role==='admin')?'admin':'user',mustChangePassword:!!row.must_change_password}};
+}
+async function spLogin(env,chatId,phone,password) {
+  const link=await spGetLink(env,chatId);
+  if(link?.locked_until&&new Date(link.locked_until).getTime()>Date.now()) return {error:`ورود موقتاً محدود است؛ حدود ${spFa(Math.ceil((new Date(link.locked_until).getTime()-Date.now())/60000))} دقیقه دیگر تلاش کنید.`};
+  const normalizedPhone=phoneNorm(phone);
+  const person=await first(env.DB,`SELECT id,full_name,phone,national_id_hash,role,is_admin,must_change_password,active FROM people WHERE phone=? AND active=1 LIMIT 1`,normalizedPhone);
+  if(!person||!(await bcrypt.compare(String(password),person.national_id_hash))){
+    const attempts=Number(link?.failed_attempts||0)+1,locked=attempts>=5;
+    await run(env.DB,`INSERT INTO soroush_bot_links(chat_id,failed_attempts,locked_until,updated_at) VALUES(?,?,?,?)
+      ON CONFLICT(chat_id) DO UPDATE SET failed_attempts=excluded.failed_attempts,locked_until=excluded.locked_until,updated_at=excluded.updated_at`,
+      String(chatId),locked?0:attempts,locked?new Date(Date.now()+15*60*1000).toISOString():null,nowIso());
+    await spClearFlow(env,chatId);
+    return {error:locked?'به‌دلیل ۵ بار ورود ناموفق، ورود شما برای ۱۵ دقیقه محدود شد.':'شماره موبایل یا رمز عبور صحیح نیست.'};
+  }
+  await run(env.DB,`INSERT INTO soroush_bot_links(chat_id,person_id,failed_attempts,locked_until,updated_at) VALUES(?,?,0,NULL,?)
+    ON CONFLICT(chat_id) DO UPDATE SET person_id=excluded.person_id,pending_phone=NULL,flow_step=NULL,flow_expires_at=NULL,
+    failed_attempts=0,locked_until=NULL,updated_at=excluded.updated_at`,String(chatId),person.id,nowIso());
+  return {user:{id:person.id,name:person.full_name,phone:person.phone,role:(person.is_admin||person.role==='admin')?'admin':'user',mustChangePassword:!!person.must_change_password}};
+}
+async function spLogout(env,chatId) {
+  await run(env.DB,'UPDATE soroush_bot_links SET person_id=NULL,pending_phone=NULL,flow_step=NULL,flow_expires_at=NULL,updated_at=? WHERE chat_id=?',nowIso(),String(chatId));
+}
+async function spGetDashboard(env,personId) {
+  const person=await first(env.DB,'SELECT id,full_name,phone,role,is_admin,must_change_password,active FROM people WHERE id=?',personId);
+  if(!person||!person.active)return {error:'حساب شما غیرفعال شده است. با مدیر سامانه تماس بگیرید.'};
+  const isAdmin=!!(person.is_admin||person.role==='admin');
+  const debts=await all(env.DB,`SELECT d.id,e.title,CASE WHEN e.is_legacy=1 THEN NULL ELSE e.event_date END event_date,
+    d.amount,d.paid_amount,(d.amount-d.paid_amount) remaining,d.note FROM debts d JOIN events e ON e.id=d.event_id
+    WHERE d.person_id=? AND d.amount>d.paid_amount ORDER BY e.event_date DESC,d.id DESC`,personId);
+  const data={user:{id:person.id,name:person.full_name,phone:person.phone,role:isAdmin?'admin':'user',mustChangePassword:!!person.must_change_password},debts,total:debts.reduce((s,d)=>s+Number(d.remaining),0),admin:null};
+  if(isAdmin){
+    const [sum,people,events]=await Promise.all([
+      first(env.DB,'SELECT COALESCE(SUM(amount-paid_amount),0) total,COUNT(*) debt_count FROM debts WHERE amount>paid_amount'),
+      first(env.DB,'SELECT COUNT(*) count FROM people WHERE active=1'),
+      first(env.DB,'SELECT COUNT(*) count FROM events WHERE active=1 AND is_legacy=0')
+    ]);
+    data.admin={total:Number(sum.total),debtCount:Number(sum.debt_count),peopleCount:Number(people.count),eventCount:Number(events.count)};
+  }
+  return data;
+}
+function spMyReport(data,siteUrl) {
+  const debts=data.debts||[],out=[`👤 گزارش مالی ${data.user.name||'کاربر'}`,'━━━━━━━━━━━━━━━━━━',`💰 مجموع مانده بدهی شما: ${spMoney(data.total)}`,`📌 تعداد موارد بدهی: ${spFa(debts.length)}`,''];
+  if(!debts.length)out.push('✅ در حال حاضر بدهی ثبت‌شده و تسویه‌نشده‌ای برای حساب شما وجود ندارد.');
+  else debts.forEach((d,i)=>out.push(`${spFa(i+1)}. 📍 ${d.title||'بدون عنوان'}`,`   📅 تاریخ برنامه: ${spJalali(d.event_date)}`,`   💳 مبلغ بدهی: ${spMoney(d.amount)}`,`   پرداخت‌شده: ${spMoney(d.paid_amount)}`,`   🔴 مانده: ${spMoney(d.remaining)}`,''));
+  out.push('━━━━━━━━━━━━━━━━━━','🌐 مشاهده جزئیات بیشتر و ورود به سامانه:',siteUrl); return out.join('\n');
+}
+function spAdminReport(data,siteUrl) {
+  const a=data.admin||{}; return ['📊 گزارش کلی سامانه مالی پایگاه شهدای گمنام','━━━━━━━━━━━━━━━━━━',`💰 مجموع کل مانده بدهی‌ها: ${spMoney(a.total)}`,`🧾 تعداد بدهی‌های باز: ${spFa(a.debtCount||0)}`,`👥 تعداد حساب‌های فعال: ${spFa(a.peopleCount||0)}`,`📅 تعداد برنامه‌های فعال: ${spFa(a.eventCount||0)}`,'','این آمار مستقیماً از دیتابیس اصلی سامانه دریافت شده است.','🌐 جزئیات بیشتر:',siteUrl].join('\n');
+}
+async function spHome(env,chatId,siteUrl) {
+  const link=await spGetLink(env,chatId);
+  if(!link?.user)return spSend(env,chatId,'👋 به ربات سامانه مالی پایگاه شهدای گمنام خوش آمدید.\n\nبرای مشاهده بدهی‌ها با شماره موبایل و رمز فعلی ورود به سایت وارد شوید.\n🔐 ورود فقط در گفتگوی خصوصی ربات انجام می‌شود.\n\n🌐 سایت: '+siteUrl,spKeyboard([[['🔐 ورود به حساب','login']],[['🌐 ورود به سایت',null,siteUrl]]]));
+  const role=link.user.role==='admin'?'مدیر سامانه':'کاربر'; let msg=`سلام ${link.user.name} عزیز 🌷\nورود شما موفق است. نوع حساب: ${role}\nاز دکمه‌های زیر استفاده کنید.`;
+  if(link.user.mustChangePassword)msg+='\n⚠️ رمز اولیه حساب هنوز تغییر نکرده است؛ برای امنیت بیشتر آن را در سایت تغییر دهید.';
+  return spSend(env,chatId,msg,spMenu(link.user.role==='admin',siteUrl));
+}
+async function spHandleMessage(env,message,siteUrl) {
+  const chat=message.chat||{},chatId=String(chat.id||''); if(!chatId)return;
+  if(chat.type!=='private')return spSend(env,chatId,'🔐 برای حفظ امنیت، ورود و مشاهده اطلاعات مالی فقط در گفتگوی خصوصی ربات امکان‌پذیر است.');
+  const text=String(message.text||'').trim(),command=text.toLowerCase(),link=await spGetLink(env,chatId);
+  if(['/start','start','شروع','منو','منوی اصلی','/menu'].includes(command))return spHome(env,chatId,siteUrl);
+  if(['/login','ورود'].includes(command)){await spSetFlow(env,chatId,'phone');return spSend(env,chatId,'🔐 شماره موبایل ثبت‌شده در سامانه را ارسال کنید.\nنمونه: 09123456789',spKeyboard([[['انصراف','cancel']]]));}
+  if(['/logout','خروج'].includes(command)){await spLogout(env,chatId);return spSend(env,chatId,'از حساب خارج شدید.',spKeyboard([[['🔐 ورود مجدد','login']],[['🌐 سایت',null,siteUrl]]]));}
+  if(['راهنما','/help'].includes(command))return spSend(env,chatId,'راهنمای ربات:\n۱) ورود با شماره موبایل و رمز فعلی سایت\n۲) مشاهده مجموع و جزئیات بدهی خود\n۳) مدیران می‌توانند مجموع بدهی کل را ببینند\n🌐 جزئیات بیشتر: '+siteUrl,spKeyboard([[['🔐 ورود','login']],[['🌐 سایت',null,siteUrl]]]));
+  if(link?.flow_step){
+    if(!link.flow_expires_at||new Date(link.flow_expires_at).getTime()<Date.now()){await spClearFlow(env,chatId);return spSend(env,chatId,'زمان ورود به پایان رسید. دوباره دکمه ورود را بزنید.',spKeyboard([[['🔐 ورود','login']]]));}
+    if(link.flow_step==='phone'){
+      const phone=phoneNorm(text);if(phone.length<10||phone.length>13)return spSend(env,chatId,'شماره موبایل معتبر نیست؛ دوباره وارد کنید.');
+      await spSetFlow(env,chatId,'password',phone);await spDeleteIncoming(env,chatId,message.message_id);
+      return spSend(env,chatId,'اکنون رمز فعلی ورود به سایت را ارسال کنید.\nاگر رمز سایت را تغییر داده‌اید، همان رمز جدید را وارد کنید.\n\n⚠️ پس از دریافت رمز، ربات تلاش می‌کند پیام آن را از گفتگو حذف کند.',spKeyboard([[['انصراف','cancel']]]));
+    }
+    if(link.flow_step==='password'){
+      await spDeleteIncoming(env,chatId,message.message_id);
+      const result=await spLogin(env,chatId,link.pending_phone,text);
+      if(result.error)return spSend(env,chatId,result.error+'\nبرای تلاش دوباره، دکمه ورود را بزنید.',spKeyboard([[['🔐 تلاش دوباره','login']]]));
+      const data=await spGetDashboard(env,result.user.id);if(data.error)return spSend(env,chatId,data.error);
+      await spSend(env,chatId,'✅ ورود با موفقیت انجام شد.',spMenu(result.user.role==='admin',siteUrl));
+      await spSend(env,chatId,spMyReport(data,siteUrl),spMenu(result.user.role==='admin',siteUrl));
+      if(result.user.mustChangePassword)await spSend(env,chatId,'⚠️ رمز اولیه حساب هنوز تغییر نکرده است. پیشنهاد می‌شود آن را در سایت تغییر دهید:\n'+siteUrl);
+      return;
+    }
+  }
+  return spHome(env,chatId,siteUrl);
+}
+async function spHandleCallback(env,query,siteUrl) {
+  const message=query.message||{},chat=message.chat||{},chatId=String(chat.id||'');
+  if(query.id)spApi(env,'answerCallbackQuery',{callback_query_id:String(query.id)}).catch(e=>console.warn('Soroush callback acknowledgement failed:',e.message));
+  if(!chatId||chat.type!=='private')return;
+  const action=String(query.data||'').toLowerCase();
+  if(action==='cancel'){await spClearFlow(env,chatId);const link=await spGetLink(env,chatId);return spSend(env,chatId,'عملیات لغو شد.',spMenu(link?.user?.role==='admin',siteUrl));}
+  if(action==='login'){await spSetFlow(env,chatId,'phone');return spSend(env,chatId,'🔐 شماره موبایل ثبت‌شده در سامانه را ارسال کنید.\nاطلاعات ورود را فقط در گفتگوی خصوصی ربات ارسال کنید.',spKeyboard([[['انصراف','cancel']]]));}
+  if(action==='logout'){await spLogout(env,chatId);return spSend(env,chatId,'از حساب خارج شدید.',spKeyboard([[['🔐 ورود مجدد','login']],[['🌐 سایت',null,siteUrl]]]));}
+  if(action==='website')return spSend(env,chatId,'🌐 ورود و مشاهده جزئیات کامل:\n'+siteUrl);
+  if(['my_debts','refresh','admin_total'].includes(action)){
+    const link=await spGetLink(env,chatId);if(!link?.user)return spSend(env,chatId,'ابتدا وارد حساب خود شوید.',spKeyboard([[['🔐 ورود','login']]]));
+    const data=await spGetDashboard(env,link.user.id);if(data.error)return spSend(env,chatId,data.error,spKeyboard([[['🔐 ورود','login']]]));
+    if(action==='admin_total'){if(data.user.role!=='admin')return spSend(env,chatId,'⛔ این بخش فقط برای مدیران سامانه فعال است.');return spSend(env,chatId,spAdminReport(data,siteUrl),spMenu(true,siteUrl));}
+    return spSend(env,chatId,spMyReport(data,siteUrl),spMenu(data.user.role==='admin',siteUrl));
+  }
+}
+async function spWebhookSecret(env) {
+  if(env.SOROUSH_WEBHOOK_SECRET)return String(env.SOROUSH_WEBHOOK_SECRET).trim();
+  const token=String(env.SOROUSH_BOT_TOKEN||'').trim();if(!token)return '';
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('paygah-soroush-webhook:'+token));
+  return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+}
+async function spProcessUpdate(env,update,siteUrl) {
+  if(update.update_id!==undefined&&update.update_id!==null){
+    const result=await run(env.DB,'INSERT INTO soroush_bot_updates(update_id,created_at) VALUES(?,?) ON CONFLICT(update_id) DO NOTHING',String(update.update_id),nowIso());
+    if(Number(result.meta?.changes||0)===0)return;
+  }
+  if(update.callback_query)await spHandleCallback(env,update.callback_query,siteUrl);
+  else if(update.message)await spHandleMessage(env,update.message,siteUrl);
+}
+app.post('/api/soroush/webhook/:secret',async c=>{
+  const expected=await spWebhookSecret(c.env);
+  if(!expected||c.req.param('secret')!==expected)return json(c,{error:'Not found'},404);
+  const update=await c.req.json().catch(()=>({}));
+  const siteUrl=String(c.env.SITE_URL||new URL(c.req.url).origin).replace(/\/$/,'');
+  c.executionCtx.waitUntil(spProcessUpdate(c.env,update,siteUrl).catch(e=>console.error('Soroush webhook processing failed:',e.message)));
+  return json(c,{ok:true});
+});
+// Call this once after setting the Soroush secrets. It is protected by SETUP_TOKEN.
+app.post('/api/soroush/setup',async c=>{
+  const authHeader=c.req.header('Authorization')||'';
+  if(!c.env.SETUP_TOKEN||authHeader!==`Bearer ${c.env.SETUP_TOKEN}`)return json(c,{error:'دسترسی غیرمجاز است.'},401);
+  try {
+    const siteUrl=String(c.env.SITE_URL||new URL(c.req.url).origin).replace(/\/$/,'');
+    if(!siteUrl.startsWith('https://'))return json(c,{error:'SITE_URL باید آدرس HTTPS باشد.'},400);
+    const me=await spApi(c.env,'getMe',{}),secret=await spWebhookSecret(c.env);
+    await spApi(c.env,'setWebhook',{url:`${siteUrl}/api/soroush/webhook/${secret}`,max_connections:20,allowed_updates:JSON.stringify(['message','callback_query'])});
+    return json(c,{ok:true,message:'ربات سروش متصل شد و Webhook ثبت شد.',botId:me.id?String(me.id):null,username:me.username||null,webhook:`${siteUrl}/api/soroush/webhook/${secret}`});
+  } catch(e) { console.error('Soroush setup failed:',e); return json(c,{error:'اتصال ربات ناموفق بود: '+e.message},502); }
+});
+// -----------------------------------------------------------------------------
+
 app.onError((err,c)=>{console.error(err);return json(c,{error:'خطای داخلی سرور.'},500);});
 app.notFound(c=>c.req.path.startsWith('/api/')?json(c,{error:'مسیر موردنظر پیدا نشد.'},404):c.env.ASSETS.fetch(c.req.raw));
 export default {fetch:app.fetch};
