@@ -14,6 +14,20 @@
   <form id="loginForm"><label>شماره موبایل</label><input name="phone" inputmode="tel" placeholder="مثلاً 0912..." required>
   <label>رمز عبور</label><input name="password" type="password" placeholder="رمز عبور" required>
   <button class="btn primary full">ورود به سامانه</button></form><p id="loginError" class="error"></p>
+ <div class="card" style="margin-top:20px">
+  <h3>ساخت مدیر اولیه</h3>
+  <p class="muted">فقط برای راه‌اندازی اولیه سامانه</p>
+  <form id="setupAdminForm">
+    <label>توکن راه‌اندازی</label>
+    <input name="token" type="password" required
+           autocomplete="off" placeholder="SETUP_TOKEN">
+    <button class="btn secondary full" type="submit">
+      ساخت حساب مدیر
+    </button>
+  </form>
+  <p id="setupAdminMessage" class="muted"></p>
+ </div>
+
 </section>
 <section id="app" class="hidden">
   <div class="welcome"><div><div class="eyebrow">پنل کاربری</div><h1 id="hello">سلام</h1><p class="muted" id="subtitle"></p></div><div class="avatar">ب</div></div>
@@ -171,4 +185,38 @@
 })();
 </script>
 <script src="/app.js"></script>
+  
+<script>
+document.getElementById('setupAdminForm')
+.addEventListener('submit', async function(e) {
+  e.preventDefault();
+
+  const form = e.currentTarget;
+  const token = form.elements.token.value;
+  const message = document.getElementById('setupAdminMessage');
+  const button = form.querySelector('button');
+
+  button.disabled = true;
+  message.textContent = 'در حال ساخت مدیر...';
+
+  try {
+    const response = await fetch('/api/setup/initial-admin', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + token }
+    });
+
+    const data = await response.json();
+    message.textContent = data.message || data.error || 'پاسخ نامشخص';
+
+    if (data.ok) {
+      form.reset();
+    }
+  } catch (error) {
+    message.textContent = 'ارتباط با سرور برقرار نشد.';
+  } finally {
+    button.disabled = false;
+  }
+});
+</script>
+
 </body></html>
