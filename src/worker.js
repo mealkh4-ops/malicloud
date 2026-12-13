@@ -47,6 +47,60 @@ async function admin(c,next) {
   c.set('user',u); return next();
 }
 const requireAuth=auth, requireAdmin=admin;
+
+app.post('/api/setup/initial-admin', async c => {
+  try {
+    const token = c.req.header('Authorization') || '';
+    if (!c.env.SETUP_TOKEN || token !== `Bearer ${c.env.SETUP_TOKEN}`) {
+      return json(c, { error: 'دسترسی غیرمجاز است.' }, 401);
+    }
+
+    const name = String(c.env.ADMIN_NAME || '').trim();
+    const phone = phoneNorm(c.env.ADMIN_PHONE);
+    const password = String(c.env.ADMIN_PASSWORD || '');
+
+    if (!name || phone.length < 10 || password.length < 12) {
+      return json(c, { error: 'تنظیمات مدیر ناقص است.' }, 400);
+    }
+
+    const d = db(c);
+    const existing = await first(d,
+      "SELECT id FROM people WHERE active=1 AND (is_admin=1 OR role='admin') LIMIT 1"
+    );
+
+    if (existing) {
+      return json(c, { error: 'مدیر فعال از قبل وجود دارد.' }, 409);
+    }
+
+    const duplicate = await first(d,
+      'SELECT id FROM people WHERE phone=?', phone
+    );
+
+    if (duplicate) {
+      return json(c, { error: 'این شماره قبلاً ثبت شده است.' }, 409);
+    }
+
+    const hash = await bcrypt.hash(password, 12);
+
+    const result = await run(d,
+      `INSERT INTO people
+      (full_name,phone,national_id_hash,role,is_admin,
+       must_change_password,active,created_at)
+      VALUES(?,?,?,'admin',1,1,1,?)`,
+      name, phone, hash, nowIso()
+    );
+
+    return json(c, {
+      ok: true,
+      message: 'مدیر اولیه ساخته شد.',
+      id: result.meta.last_row_id
+    });
+  } catch (e) {
+    console.error('Initial admin error:', e);
+    return json(c, { error: 'خطای داخلی سرور.' }, 500);
+  }
+});
+
 app.use('/api/*', async (c,next)=>{ if(c.req.method==='OPTIONS') return next(); await next(); });
 app.get('/api/health', c=>json(c,{ok:true,service:'paygah-cloudflare',database:'D1'}));
 
