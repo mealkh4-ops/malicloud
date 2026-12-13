@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>سامانه مالی پایگاه</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="bg"></div>
+<header><div class="brand"><div class="logo">م</div><div><strong>سامانه مالی پایگاه</strong><small>مدیریت شفاف تعهدات مالی</small></div></div><div class="header-actions"><button id="themeToggle" class="btn ghost" type="button" aria-label="تغییر تم" aria-pressed="false">🌙 تم تاریک</button><button id="logout" class="btn ghost hidden">خروج</button></div></header>
+<main>
+<section id="login" class="login card">
+  <div class="eyebrow">سامانه یکپارچه مالی</div><h1>خوش آمدید</h1><p class="muted">برای مشاهده اطلاعات حساب خود وارد شوید.</p>
+  <form id="loginForm"><label>شماره موبایل</label><input name="phone" inputmode="tel" placeholder="مثلاً 0912..." required>
+  <label>رمز عبور</label><input name="password" type="password" placeholder="رمز عبور" required>
+  <button class="btn primary full">ورود به سامانه</button></form><p id="loginError" class="error"></p>
+</section>
+<section id="app" class="hidden">
+  <div class="welcome"><div><div class="eyebrow">پنل کاربری</div><h1 id="hello">سلام</h1><p class="muted" id="subtitle"></p></div><div class="avatar">ب</div></div>
+  <section id="changeBox" class="card hidden"><h2>تغییر رمز عبور</h2><p class="muted">برای امنیت حساب، رمز اولیه خود را تغییر دهید.</p><form id="changeForm"><input name="password" type="password" minlength="10" placeholder="رمز جدید (حداقل ۱۰ کاراکتر)" required><button class="btn primary">ثبت رمز جدید</button></form><p id="changeError" class="error"></p></section>
+  <div id="userView" class="hidden">
+    <div class="stat"><span>مجموع بدهی شما</span><strong id="userTotal">۰</strong><small>تومان</small></div>
+    <div class="section-title"><h2>جزئیات بدهی‌ها</h2><span class="muted" id="debtCount"></span></div>
+    <div id="userDebts" class="stack"></div>
+  </div>
+  <div id="adminView" class="hidden">
+    <div class="stats"><div class="stat"><span>مجموع مانده بدهی‌ها</span><strong id="adminTotal">۰</strong><small>تومان</small></div><div class="stat"><span>تعداد افراد</span><strong id="peopleCount">۰</strong></div><div class="stat"><span>برنامه‌های فعال</span><strong id="eventCount">۰</strong></div></div>
+    <section id="adminPersonalDebts" class="card hidden" style="margin:14px 0"><div class="section-title"><h2>بدهی‌های حساب من</h2><strong id="adminMyTotal" class="money"></strong></div><div id="adminMyDebts" class="stack"></div></section>
+    <div class="tabs"><button class="tab active" data-tab="debts">گزارش بدهی‌ها</button><button class="tab" data-tab="events">تعریف برنامه</button><button class="tab" data-tab="assign">ثبت بدهی</button><button class="tab" data-tab="people-list">فهرست کل افراد</button><button class="tab" data-tab="people">افزودن بدهکار</button><button class="tab" data-tab="managers">مدیران</button></div>
+    <section id="tab-debts" class="tab-panel card"><div class="section-title"><h2>فهرست بدهکاران</h2><button id="export" class="btn secondary">خروجی اکسل</button></div><div class="table-wrap"><table><thead><tr><th>نام</th><th>موبایل</th><th>برنامه</th><th>مبلغ</th><th>پرداخت</th><th>مانده</th><th>عملیات</th></tr></thead><tbody id="debtRows"></tbody></table></div><h3>ابربدهکاران</h3><div id="topDebtors" class="stack compact"></div></section>
+    <section id="tab-events" class="tab-panel card hidden"><h2>تعریف برنامه جدید</h2><form id="eventForm" class="form-grid"><label>عنوان برنامه<input name="title" required placeholder="مثلاً اردوی فرهنگی"></label><label>تاریخ برنامه
+      <div class="jalali-date-wrap"><input id="eventDate" type="text" placeholder="برای انتخاب تاریخ کلیک کنید" autocomplete="off" readonly required><button type="button" id="openEventCalendar" class="btn secondary" aria-label="باز کردن تقویم">📅 انتخاب تاریخ</button></div>
+      <input name="date" id="eventDateGregorian" type="hidden">
+    </label><label>مبلغ پیش‌فرض (تومان)<input name="amount" type="number" min="0" required></label><label>توضیحات<input name="description"></label><button class="btn primary">ثبت برنامه</button></form><h3>برنامه‌های ثبت‌شده</h3><div id="eventList" class="stack"></div></section>
+    <section id="tab-assign" class="tab-panel card hidden"><h2>ثبت بدهی برای فرد</h2><form id="debtForm"><label>جست‌وجوی نام یا شماره موبایل</label><input id="personSearch" autocomplete="off" placeholder="نام فرد را تایپ کنید..."><div id="suggestions" class="suggestions"></div><input type="hidden" name="personId" id="personId"><label>نوع بدهی / برنامه</label><select name="eventId" id="eventSelect" required></select><p id="amountHelp" class="muted">ابتدا یک برنامه انتخاب کنید؛ مبلغ از مبلغ پیش‌فرض همان برنامه دریافت می‌شود.</p><div id="manualAmountField" class="hidden"><label>مبلغ بدهی گذشته (تومان)</label><input name="amount" id="manualDebtAmount" type="number" min="1" step="1" inputmode="numeric" placeholder="مبلغ بدهی گذشته را وارد کنید"></div><label>توضیحات</label><input name="note" placeholder="توضیحات اختیاری"><button class="btn primary">ثبت بدهی</button></form><p id="assignMsg" class="muted"></p></section>
+    <section id="tab-people-list" class="tab-panel card hidden">
+      <div class="section-title"><h2>فهرست کل افراد</h2><button id="refreshPeople" class="btn secondary" type="button">بروزرسانی</button></div>
+      <p class="muted">این فهرست همه حساب‌ها را نشان می‌دهد؛ حتی افرادی که هیچ بدهی ثبت‌شده‌ای ندارند یا بدهی‌شان تسویه شده است. رمز فعلی قابل مشاهده نیست؛ در صورت نیاز می‌توانید رمز جدید تعیین کنید.</p>
+      <div class="table-wrap"><table><thead><tr><th>نام و نام خانوادگی</th><th>نام کاربری (موبایل)</th><th>مانده بدهی</th><th>وضعیت حساب</th><th>نوع حساب</th><th>عملیات</th></tr></thead><tbody id="peopleRows"></tbody></table></div>
+    </section>
+    <section id="tab-managers" class="tab-panel card hidden"><div class="section-title"><h2>مدیران سامانه</h2><button id="refreshManagers" class="btn secondary" type="button">بروزرسانی</button></div><p class="muted">برای افزودن مدیر، یک فرد ثبت‌شده در سامانه را جست‌وجو و انتخاب کنید. مدیر همچنان می‌تواند بدهکار باشد و بدهی‌هایش محفوظ می‌ماند. حذف مدیر فقط دسترسی مدیریتی را می‌گیرد و حساب بدهکاری او را حذف نمی‌کند.</p><form id="addManagerForm"><label>انتخاب فرد برای اعطای دسترسی مدیریت</label><input id="managerSearch" autocomplete="off" placeholder="نام یا شماره موبایل فرد..."><div id="managerSuggestions" class="suggestions"></div><input type="hidden" id="managerPersonId" name="personId"><button class="btn primary" type="submit">افزودن مدیر</button></form><h3>فهرست مدیران</h3><div id="managerList" class="stack"></div></section>
+    <section id="tab-people" class="tab-panel card hidden"><h2>افزودن بدهکار</h2><div class="tabs sub-tabs"><button type="button" class="tab active" data-person-mode="manual">افزودن دستی</button><button type="button" class="tab" data-person-mode="excel">افزودن با اکسل</button></div><div id="addPersonManual"><p class="muted">اطلاعات فرد را وارد کنید. رمز اولیه ورود او کد ملی است و در اولین ورود باید آن را تغییر دهد.</p><form id="addPersonForm" class="form-grid"><label>نام و نام خانوادگی<input name="fullName" required placeholder="مثلاً علی رضایی"></label><label>شماره موبایل<input name="phone" inputmode="tel" required placeholder="0912..."></label><label>کد ملی<input name="nationalId" inputmode="numeric" required placeholder="کد ملی"></label><button class="btn primary" type="submit">ثبت بدهکار</button></form><p id="addPersonMsg" class="muted"></p></div><div id="addPersonExcel" class="hidden"><p class="muted">فایل باید شامل ستون‌های نام و نام خانوادگی، شماره موبایل و کد ملی باشد. ردیف اول عنوان ستون‌ها باشد.</p><a class="btn secondary" href="/api/admin/template">دریافت قالب اکسل</a><form id="excelForm" class="upload"><input type="file" name="file" accept=".xlsx,.xls" required><button class="btn primary">بارگذاری و افزودن بدهکاران</button></form><p id="excelMsg"></p></div></section>
+  </div>
+</section>
+<dialog id="personEditDialog" class="person-dialog">
+  <form id="personEditForm" method="dialog">
+    <h2>ویرایش اطلاعات فرد</h2>
+    <input type="hidden" name="id" id="editPersonId">
+    <label>نام و نام خانوادگی<input id="editPersonName" name="fullName" required></label>
+    <label>نام کاربری / شماره موبایل<input id="editPersonPhone" name="phone" inputmode="tel" required></label>
+    <label>رمز عبور جدید <span class="muted">(اختیاری)</span><input id="editPersonPassword" name="newPassword" type="password" minlength="10" placeholder="خالی بگذارید تا رمز فعلی حفظ شود"></label>
+    <p class="muted">برای امنیت، رمز فعلی نمایش داده نمی‌شود. با واردکردن رمز جدید، رمز قبلی جایگزین می‌شود و فرد در ورود بعدی باید آن را تغییر دهد.</p>
+    <div class="dialog-actions"><button type="button" class="btn ghost" id="cancelPersonEdit">انصراف</button><button type="submit" class="btn primary">ذخیره تغییرات</button></div>
+  </form>
+</dialog>
+<div id="toast" class="toast"></div>
+</main><footer>سامانه مالی پایگاه <span>•</span> مدیریت شفاف و ساده تعهدات مالی</footer>
+<style>
+  #eventDate { cursor:pointer; background:#fff; }
+  .jalali-date-wrap { display:flex; gap:8px; align-items:center; }
+  .jalali-date-wrap input { flex:1; min-width:0; }
+  .jalali-picker { position:absolute; z-index:99999; display:none; width: min(320px, calc(100vw - 40px)); padding:12px; background:#fff; border:1px solid #d9e0ea; border-radius:14px; box-shadow:0 12px 35px #0002; color:#1f2937; direction:rtl; }
+  .jalali-picker.open { display:block; }
+  .jalali-picker-head { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px; }
+  .jalali-picker-head button { border:0; background:#f1f5f9; border-radius:8px; padding:6px 11px; cursor:pointer; }
+  .jalali-picker-title { font-weight:700; }
+  .jalali-picker-grid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:4px; text-align:center; }
+  .jalali-picker-grid span { font-size:12px; color:#64748b; padding:5px 0; }
+  .jalali-picker-grid button { border:0; background:transparent; border-radius:8px; padding:8px 0; cursor:pointer; color:#1f2937; }
+  .jalali-picker-grid button:hover { background:#e8f1ff; }
+  .jalali-picker-grid button.today { outline:1px solid #2563eb; }
+  .jalali-picker-grid button.selected { background:#2563eb; color:#fff; }
+  .jalali-picker-grid button:disabled { visibility:hidden; }
+  .sub-tabs { margin: 12px 0 18px; }
+  #addPersonForm, #addManagerForm { max-width: 720px; }
+  .person-dialog { width:min(520px,calc(100% - 28px)); border:1px solid var(--border); border-radius:18px; padding:24px; background:var(--surface); color:var(--text); box-shadow:0 20px 70px #0005; }
+  .person-dialog::backdrop { background:#08122599; backdrop-filter:blur(3px); }
+  .person-dialog h2 { margin-top:0; }
+  .dialog-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:18px; }
+  .person-row-actions { display:flex; gap:6px; align-items:center; }
+  .status-pill { display:inline-block; padding:4px 8px; border-radius:8px; background:var(--soft-blue); color:var(--primary); font-size:11px; }
+  .status-pill.off { background:var(--border-soft); color:var(--muted); }
+  #addManagerForm .btn { margin-top: 12px; }
+  #manualAmountField { margin: 8px 0 12px; }
+  #manualAmountField label { margin-top: 0; }
+  #adminPersonalDebts { background: var(--surface); color: var(--text); }
+</style>
+<div id="jalaliPicker" class="jalali-picker" role="dialog" aria-label="انتخاب تاریخ شمسی">
+  <div class="jalali-picker-head"><button type="button" id="jalaliPrev" aria-label="ماه قبل">❯</button><strong id="jalaliMonthTitle" class="jalali-picker-title"></strong><button type="button" id="jalaliNext" aria-label="ماه بعد">❮</button></div>
+  <div id="jalaliGrid" class="jalali-picker-grid"></div>
+</div>
+<script>
+(function () {
+  const input = document.getElementById('eventDate');
+  const hidden = document.getElementById('eventDateGregorian');
+  const popup = document.getElementById('jalaliPicker');
+  const grid = document.getElementById('jalaliGrid');
+  const title = document.getElementById('jalaliMonthTitle');
+  if (!input || !hidden || !popup || !grid || !title) return;
+
+  const fmt = new Intl.DateTimeFormat('en-u-ca-persian-nu-latn', { year:'numeric', month:'numeric', day:'numeric' });
+  const monthFmt = new Intl.DateTimeFormat('fa-IR-u-ca-persian', { month:'long' });
+  const weekdays = ['ش','ی','د','س','چ','پ','ج'];
+  const partsOf = d => {
+    const p = Object.fromEntries(fmt.formatToParts(d).map(x => [x.type, x.value]));
+    return { year:Number(p.year), month:Number(p.month), day:Number(p.day) };
+  };
+  const dateKey = d => [d.getFullYear(), String(d.getMonth()+1).padStart(2,'0'), String(d.getDate()).padStart(2,'0')].join('-');
+  const parseGregorian = value => {
+    if (!value) return null;
+    const [y,m,d] = value.split('-').map(Number);
+    return new Date(y,m-1,d,12);
+  };
+  function gregorianFirstDay(jy, jm) {
+    const guess = jy + 621;
+    const start = new Date(guess, 0, 1, 12);
+    for (let offset=-100; offset<=370; offset++) {
+      const d = new Date(start); d.setDate(start.getDate()+offset);
+      const p = partsOf(d);
+      if (p.year===jy && p.month===jm && p.day===1) return d;
+    }
+    return null;
+  }
+  let shown = partsOf(new Date());
+  let selectedKey = '';
+
+  function render() {
+    const first = gregorianFirstDay(shown.year, shown.month);
+    if (!first) { title.textContent='خطا در ساخت تقویم'; return; }
+    title.textContent = monthFmt.format(first) + ' ' + shown.year;
+    grid.innerHTML = '';
+    weekdays.forEach(w => { const el=document.createElement('span'); el.textContent=w; grid.appendChild(el); });
+    const offset = (first.getDay()+1)%7; // هفته از شنبه
+    for (let i=0; i<42; i++) {
+      const d = new Date(first); d.setDate(first.getDate()+i-offset);
+      const jp = partsOf(d);
+      const b = document.createElement('button');
+      b.type='button'; b.textContent = jp.day;
+      if (jp.month!==shown.month || jp.year!==shown.year) b.disabled=true;
+      if (dateKey(d)===dateKey(new Date())) b.classList.add('today');
+      if (dateKey(d)===selectedKey) b.classList.add('selected');
+      b.addEventListener('click', () => {
+        input.value = jp.year + '/' + String(jp.month).padStart(2,'0') + '/' + String(jp.day).padStart(2,'0');
+        hidden.value = dateKey(d);
+        selectedKey = hidden.value;
+        close();
+      });
+      grid.appendChild(b);
+    }
+  }
+  function position() {
+    const r=input.getBoundingClientRect();
+    popup.style.top=(window.scrollY+r.bottom+6)+'px';
+    popup.style.left=Math.max(12, Math.min(window.scrollX+r.left, window.scrollX+window.innerWidth-popup.offsetWidth-12))+'px';
+  }
+  function open() {
+    const chosen=parseGregorian(hidden.value);
+    shown=partsOf(chosen || new Date());
+    selectedKey=hidden.value || '';
+    render(); popup.classList.add('open'); position();
+  }
+  function close(){ popup.classList.remove('open'); }
+  document.getElementById('openEventCalendar').addEventListener('click', open);
+  input.addEventListener('click', open);
+  input.addEventListener('keydown', e => { if(e.key==='Enter' || e.key===' ') { e.preventDefault(); open(); } });
+  document.getElementById('jalaliPrev').addEventListener('click', () => { shown.month--; if(shown.month<1){shown.month=12;shown.year--;} render(); position(); });
+  document.getElementById('jalaliNext').addEventListener('click', () => { shown.month++; if(shown.month>12){shown.month=1;shown.year++;} render(); position(); });
+  document.addEventListener('click', e => { if(!popup.contains(e.target) && e.target!==input && e.target.id!=='openEventCalendar') close(); });
+  window.addEventListener('resize', () => { if(popup.classList.contains('open')) position(); });
+  window.addEventListener('scroll', () => { if(popup.classList.contains('open')) position(); }, true);
+})();
+</script>
+<script src="/app.js"></script>
+</body></html>

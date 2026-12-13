@@ -1,0 +1,22 @@
+{
+  "name": "paygah-mali-cloudflare",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "سامانه مالی پایگاه روی Cloudflare Workers و D1",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:create": "wrangler d1 create paygah-mali-db",
+    "db:migrate:local": "wrangler d1 execute paygah-mali-db --local --file=./schema.sql",
+    "db:migrate:remote": "wrangler d1 execute paygah-mali-db --remote --file=./schema.sql"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "hono": "^4.7.2",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "wrangler": "^4.5.0"
+  }
+}
