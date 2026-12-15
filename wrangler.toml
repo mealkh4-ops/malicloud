@@ -13,3 +13,6 @@ binding = "DB"
 database_name = "paygah-mali-db"
 database_id = "fc9cc88c-d114-45c5-9016-4ab69087ec8d"
 migrations_dir = "migrations"
+
+[triggers]
+crons = ["* * * * *"]

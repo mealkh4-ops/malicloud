@@ -1,3 +1,4 @@
+import { buildPushPayload } from '@block65/webcrypto-web-push';
 import { Hono } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import bcrypt from 'bcryptjs';
@@ -16,6 +17,16 @@ const db = c => c.env.DB;
 const first = async (d, sql, ...args) => d.prepare(sql).bind(...args).first();
 const all = async (d, sql, ...args) => (await d.prepare(sql).bind(...args).all()).results || [];
 const run = async (d, sql, ...args) => d.prepare(sql).bind(...args).run();
+const b64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes)));
+async function encryptNationalId(value, secret) {
+  if(!secret || String(secret).length < 32) throw new Error('PII_ENCRYPTION_KEY باید حداقل ۳۲ کاراکتر باشد.');
+  const raw=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(String(secret)));
+  const key=await crypto.subtle.importKey('raw',raw,{name:'AES-GCM'},false,['encrypt']);
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(String(value)));
+  return `${b64(iv)}.${b64(cipher)}`;
+}
+
 
 async function sign(value, secret) {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), {name:'HMAC',hash:'SHA-256'}, false, ['sign']);
@@ -25,17 +36,19 @@ async function sign(value, secret) {
 async function sessionUser(c) {
   const token = getCookie(c, 'paygah_session'); if (!token) return null;
   const [sid, sig] = token.split('.'); if (!sid || !sig) return null;
-  const expected = await sign(sid, c.env.SESSION_SECRET || 'CHANGE_THIS_SECRET_BEFORE_DEPLOY');
+  if(!c.env.SESSION_SECRET) return null;
+  const expected = await sign(sid, c.env.SESSION_SECRET);
   if (sig !== expected) return null;
   const s = await first(db(c), `SELECT s.user_id,s.expires_at,p.id,p.full_name,p.phone,p.role,p.is_admin,p.must_change_password,p.active FROM sessions s JOIN people p ON p.id=s.user_id WHERE s.id=?`, sid);
   if (!s || !s.active || new Date(s.expires_at).getTime() < Date.now()) return null;
   return {id:s.id,full_name:s.full_name,phone:s.phone,role:s.role,is_admin:s.is_admin,must_change_password:s.must_change_password};
 }
 async function createSession(c, user) {
-  const d=db(c), sid=crypto.randomUUID(), expires=new Date(Date.now()+12*60*60*1000).toISOString();
+  const d=db(c), sid=crypto.randomUUID(), expires=new Date(Date.now()+10*365*24*60*60*1000).toISOString();
   await run(d,'INSERT INTO sessions(id,user_id,expires_at,created_at) VALUES(?,?,?,?)',sid,user.id,expires,nowIso());
-  const sig=await sign(sid,c.env.SESSION_SECRET || 'CHANGE_THIS_SECRET_BEFORE_DEPLOY');
-  setCookie(c,'paygah_session',`${sid}.${sig}`,{httpOnly:true,secure:true,sameSite:'Lax',path:'/',maxAge:43200});
+  if(!c.env.SESSION_SECRET) throw new Error('SESSION_SECRET تنظیم نشده است.');
+  const sig=await sign(sid,c.env.SESSION_SECRET);
+  setCookie(c,'paygah_session',`${sid}.${sig}`,{httpOnly:true,secure:true,sameSite:'Lax',path:'/',maxAge:34560000});
 }
 async function auth(c,next) {
   const u=await sessionUser(c); if(!u) return json(c,{error:'ابتدا وارد سامانه شوید.'},401);
@@ -47,6 +60,20 @@ async function admin(c,next) {
   c.set('user',u); return next();
 }
 const requireAuth=auth, requireAdmin=admin;
+async function hasFinanceAccess(env,user) {
+  if(user.is_admin || user.role==='admin') return true;
+  const dept=await first(env.DB,"SELECT id FROM departments WHERE slug='finance' AND active=1");
+  if(!dept)return false;
+  const member=await first(env.DB,"SELECT permission FROM department_members WHERE person_id=? AND department_id=?",user.id,dept.id);
+  return !!member && ['manager','editor'].includes(member.permission);
+}
+async function financeAdmin(c,next) {
+  const u=await sessionUser(c);
+  if(!u)return json(c,{error:'ابتدا وارد سامانه شوید.'},401);
+  if(!(await hasFinanceAccess(c.env,u)))return json(c,{error:'دسترسی مدیریت امور مالی لازم است.'},403);
+  c.set('user',u);return next();
+}
+const requireFinanceManager=financeAdmin;
 
 app.post('/api/setup/initial-admin', async c => {
   try {
@@ -112,14 +139,14 @@ app.post('/api/auth/login', async c=>{
   await createSession(c,u);
   await run(db(c),'UPDATE people SET last_login_at=? WHERE id=?',nowIso(),u.id);
   await run(db(c),'INSERT INTO login_history(person_id,logged_at) VALUES(?,?)',u.id,nowIso());
-  return json(c,{user:publicUser(u)});
+  return json(c,{user:{...publicUser(u),financeManager:await hasFinanceAccess(c.env,u)}});
 });
 app.post('/api/auth/logout', async c=>{const u=await sessionUser(c); const token=getCookie(c,'paygah_session'); if(token) await run(db(c),'DELETE FROM sessions WHERE id=?',token.split('.')[0]); deleteCookie(c,'paygah_session',{path:'/'}); return json(c,{ok:true});});
-app.get('/api/auth/me', async c=>{const u=await sessionUser(c);return json(c,{user:u?publicUser(u):null});});
+app.get('/api/auth/me', async c=>{const u=await sessionUser(c);return json(c,{user:u?{...publicUser(u),financeManager:await hasFinanceAccess(c.env,u)}:null});});
 app.post('/api/auth/change-password',requireAuth,async c=>{const body=await c.req.json(),p=String(body.password||'');if(p.length<10)return json(c,{error:'رمز جدید باید حداقل ۱۰ کاراکتر باشد.'},400);const hash=await bcrypt.hash(p,12);await run(db(c),'UPDATE people SET national_id_hash=?,must_change_password=0 WHERE id=?',hash,c.get('user').id);return json(c,{ok:true});});
 
 app.get('/api/dashboard',requireAuth,async c=>{
- const d=db(c),u=c.get('user'),isAdmin=u.is_admin||u.role==='admin';
+ const d=db(c),u=c.get('user'),isAdmin=await hasFinanceAccess(c.env,u);
  const mine=await all(d,`SELECT debts.id,events.title,CASE WHEN events.is_legacy=1 THEN NULL ELSE events.event_date END AS event_date,debts.amount,debts.paid_amount,(debts.amount-debts.paid_amount) AS remaining,debts.note FROM debts JOIN events ON events.id=debts.event_id WHERE debts.person_id=? ORDER BY events.event_date DESC,debts.id DESC`,u.id);
  if(!isAdmin)return json(c,{debts:mine,total:mine.reduce((s,x)=>s+Number(x.remaining),0),count:mine.length});
  const sum=await first(d,'SELECT COALESCE(SUM(amount-paid_amount),0) total,COUNT(*) debt_count FROM debts WHERE amount>paid_amount');
@@ -127,30 +154,232 @@ app.get('/api/dashboard',requireAuth,async c=>{
  const top=await all(d,`SELECT p.id,p.full_name,p.phone,COALESCE(SUM(d.amount-d.paid_amount),0) total FROM people p JOIN debts d ON d.person_id=p.id WHERE d.amount>d.paid_amount GROUP BY p.id HAVING SUM(d.amount-d.paid_amount)>0 ORDER BY total DESC LIMIT 10`);
  return json(c,{total:Number(sum.total),debtCount:Number(sum.debt_count),peopleCount:Number(people.count),eventCount:Number(events.count),topDebtors:top,myDebts:mine,myTotal:mine.reduce((s,x)=>s+Number(x.remaining),0)});
 });
-app.get('/api/people/search',requireAdmin,async c=>{const term=(c.req.query('q')||'').trim();if(!term)return json(c,[]);const phone=digits(term);const rows=await all(db(c),`SELECT id,full_name,phone FROM people WHERE active=1 AND (full_name LIKE ? OR (?<>'' AND phone LIKE ?)) ORDER BY full_name LIMIT 12`,`%${term}%`,phone,`%${phone}%`);return json(c,rows);});
+app.get('/api/people/search',requireFinanceManager,async c=>{const term=(c.req.query('q')||'').trim();if(!term)return json(c,[]);const phone=digits(term);const rows=await all(db(c),`SELECT id,full_name,phone FROM people WHERE active=1 AND (full_name LIKE ? OR (?<>'' AND phone LIKE ?)) ORDER BY full_name LIMIT 12`,`%${term}%`,phone,`%${phone}%`);return json(c,rows);});
 app.get('/api/events',requireAuth,async c=>json(c,await all(db(c),'SELECT id,title,event_date,default_amount,description FROM events WHERE active=1 AND is_legacy=0 ORDER BY event_date DESC')));
-app.get('/api/admin/events/:id/debtors',requireAdmin,async c=>{const id=idNum(c.req.param('id'));if(!id)return json(c,{error:'شناسه برنامه نامعتبر است.'},400);return json(c,await all(db(c),`SELECT p.id,p.full_name,p.phone,d.amount,d.paid_amount,(d.amount-d.paid_amount) remaining,d.note FROM debts d JOIN people p ON p.id=d.person_id JOIN events e ON e.id=d.event_id WHERE d.event_id=? AND e.is_legacy=0 AND d.amount>d.paid_amount ORDER BY remaining DESC,p.full_name`,id));});
-app.post('/api/events',requireAdmin,async c=>{const b=await c.req.json();if(!b.title||!b.date)return json(c,{error:'عنوان و تاریخ الزامی است.'},400);const r=await run(db(c),'INSERT INTO events(title,event_date,default_amount,description,active,is_legacy,created_at) VALUES(?,?,?,?,1,0,?)',String(b.title).trim(),b.date,money(b.amount),String(b.description||''),nowIso());return json(c,await first(db(c),'SELECT * FROM events WHERE id=?',r.meta.last_row_id));});
-app.put('/api/events/:id',requireAdmin,async c=>{const b=await c.req.json(),id=idNum(c.req.param('id'));await run(db(c),'UPDATE events SET title=?,event_date=?,default_amount=?,description=? WHERE id=? AND is_legacy=0',String(b.title||'').trim(),b.date,money(b.amount),String(b.description||''),id);const row=await first(db(c),'SELECT * FROM events WHERE id=? AND is_legacy=0',id);return row?json(c,row):json(c,{error:'برنامه پیدا نشد.'},404);});
-app.delete('/api/events/:id',requireAdmin,async c=>{const id=idNum(c.req.param('id'));const e=await first(db(c),'SELECT id FROM events WHERE id=? AND is_legacy=0',id);if(!e)return json(c,{error:'برنامه پیدا نشد.'},404);const open=await first(db(c),'SELECT COUNT(*) count FROM debts WHERE event_id=? AND amount>paid_amount',id);if(Number(open.count)>0)return json(c,{error:'ابتدا بدهی‌های این برنامه را تسویه کنید.'},400);await run(db(c),'UPDATE events SET active=0 WHERE id=?',id);return json(c,{ok:true});});
-app.post('/api/debts',requireAdmin,async c=>{const b=await c.req.json(),pid=idNum(b.personId),requested=String(b.eventId||'');if(!pid||!requested)return json(c,{error:'فرد و برنامه را انتخاب کنید.'},400);const p=await first(db(c),'SELECT id FROM people WHERE id=? AND active=1',pid);if(!p)return json(c,{error:'فرد انتخاب‌شده معتبر نیست.'},400);let eid,amount;if(requested==='legacy'){amount=money(b.amount);if(amount<=0)return json(c,{error:'برای بدهی گذشته، مبلغی بیشتر از صفر وارد کنید.'},400);const e=await first(db(c),'SELECT id FROM events WHERE is_legacy=1 AND active=1 LIMIT 1');if(!e)return json(c,{error:'گزینه بدهی گذشته پیدا نشد.'},500);eid=e.id;}else{eid=idNum(requested);const e=await first(db(c),'SELECT id,default_amount FROM events WHERE id=? AND active=1 AND is_legacy=0',eid);if(!e)return json(c,{error:'برنامه انتخاب‌شده معتبر نیست.'},400);amount=Number(e.default_amount);if(amount<=0)return json(c,{error:'مبلغ پیش‌فرض این برنامه صفر است؛ ابتدا مبلغ برنامه را اصلاح کنید.'},400);}
+app.get('/api/admin/events/:id/debtors',requireFinanceManager,async c=>{const id=idNum(c.req.param('id'));if(!id)return json(c,{error:'شناسه برنامه نامعتبر است.'},400);return json(c,await all(db(c),`SELECT p.id,p.full_name,p.phone,d.amount,d.paid_amount,(d.amount-d.paid_amount) remaining,d.note FROM debts d JOIN people p ON p.id=d.person_id JOIN events e ON e.id=d.event_id WHERE d.event_id=? AND e.is_legacy=0 AND d.amount>d.paid_amount ORDER BY remaining DESC,p.full_name`,id));});
+app.post('/api/events',requireFinanceManager,async c=>{const b=await c.req.json();if(!b.title||!b.date)return json(c,{error:'عنوان و تاریخ الزامی است.'},400);const r=await run(db(c),'INSERT INTO events(title,event_date,default_amount,description,active,is_legacy,created_at) VALUES(?,?,?,?,1,0,?)',String(b.title).trim(),b.date,money(b.amount),String(b.description||''),nowIso());return json(c,await first(db(c),'SELECT * FROM events WHERE id=?',r.meta.last_row_id));});
+app.put('/api/events/:id',requireFinanceManager,async c=>{const b=await c.req.json(),id=idNum(c.req.param('id'));await run(db(c),'UPDATE events SET title=?,event_date=?,default_amount=?,description=? WHERE id=? AND is_legacy=0',String(b.title||'').trim(),b.date,money(b.amount),String(b.description||''),id);const row=await first(db(c),'SELECT * FROM events WHERE id=? AND is_legacy=0',id);return row?json(c,row):json(c,{error:'برنامه پیدا نشد.'},404);});
+app.delete('/api/events/:id',requireFinanceManager,async c=>{const id=idNum(c.req.param('id'));const e=await first(db(c),'SELECT id FROM events WHERE id=? AND is_legacy=0',id);if(!e)return json(c,{error:'برنامه پیدا نشد.'},404);const open=await first(db(c),'SELECT COUNT(*) count FROM debts WHERE event_id=? AND amount>paid_amount',id);if(Number(open.count)>0)return json(c,{error:'ابتدا بدهی‌های این برنامه را تسویه کنید.'},400);await run(db(c),'UPDATE events SET active=0 WHERE id=?',id);return json(c,{ok:true});});
+app.post('/api/debts',requireFinanceManager,async c=>{const b=await c.req.json(),pid=idNum(b.personId),requested=String(b.eventId||'');if(!pid||!requested)return json(c,{error:'فرد و برنامه را انتخاب کنید.'},400);const p=await first(db(c),'SELECT id FROM people WHERE id=? AND active=1',pid);if(!p)return json(c,{error:'فرد انتخاب‌شده معتبر نیست.'},400);let eid,amount;if(requested==='legacy'){amount=money(b.amount);if(amount<=0)return json(c,{error:'برای بدهی گذشته، مبلغی بیشتر از صفر وارد کنید.'},400);const e=await first(db(c),'SELECT id FROM events WHERE is_legacy=1 AND active=1 LIMIT 1');if(!e)return json(c,{error:'گزینه بدهی گذشته پیدا نشد.'},500);eid=e.id;}else{eid=idNum(requested);const e=await first(db(c),'SELECT id,default_amount FROM events WHERE id=? AND active=1 AND is_legacy=0',eid);if(!e)return json(c,{error:'برنامه انتخاب‌شده معتبر نیست.'},400);amount=Number(e.default_amount);if(amount<=0)return json(c,{error:'مبلغ پیش‌فرض این برنامه صفر است؛ ابتدا مبلغ برنامه را اصلاح کنید.'},400);}
  await run(db(c),`INSERT INTO debts(person_id,event_id,amount,paid_amount,note,created_at) VALUES(?,?,?,0,?,?) ON CONFLICT(person_id,event_id) DO UPDATE SET amount=excluded.amount,note=excluded.note`,pid,eid,amount,String(b.note||''),nowIso());return json(c,await first(db(c),'SELECT * FROM debts WHERE person_id=? AND event_id=?',pid,eid));});
-app.get('/api/admin/debts',requireAdmin,async c=>json(c,await all(db(c),`SELECT d.id,p.full_name,p.phone,e.title,CASE WHEN e.is_legacy=1 THEN NULL ELSE e.event_date END event_date,d.amount,d.paid_amount,d.amount-d.paid_amount remaining,d.note FROM debts d JOIN people p ON p.id=d.person_id JOIN events e ON e.id=d.event_id WHERE d.amount>d.paid_amount ORDER BY remaining DESC,p.full_name`)));
-app.patch('/api/admin/debts/:id/payment',requireAdmin,async c=>{const id=idNum(c.req.param('id')),b=await c.req.json(),paid=money(b.paidAmount),d=await first(db(c),'SELECT id,amount,paid_amount FROM debts WHERE id=?',id);if(!d||paid>Number(d.amount))return json(c,{error:'مبلغ پرداختی نامعتبر است.'},400);if(paid===Number(d.amount)){await run(db(c),'DELETE FROM debts WHERE id=?',id);return json(c,{ok:true,deleted:true,message:'بدهی تسویه و از فهرست بدهکاران حذف شد.'});}await run(db(c),'UPDATE debts SET paid_amount=? WHERE id=?',paid,id);return json(c,{...(await first(db(c),'SELECT * FROM debts WHERE id=?',id)),deleted:false});});
-app.delete('/api/admin/debts/:id',requireAdmin,async c=>{await run(db(c),'DELETE FROM debts WHERE id=?',idNum(c.req.param('id')));return json(c,{ok:true});});
+app.get('/api/admin/debts',requireFinanceManager,async c=>json(c,await all(db(c),`SELECT d.id,p.full_name,p.phone,e.title,CASE WHEN e.is_legacy=1 THEN NULL ELSE e.event_date END event_date,d.amount,d.paid_amount,d.amount-d.paid_amount remaining,d.note FROM debts d JOIN people p ON p.id=d.person_id JOIN events e ON e.id=d.event_id WHERE d.amount>d.paid_amount ORDER BY remaining DESC,p.full_name`)));
+app.patch('/api/admin/debts/:id/payment',requireFinanceManager,async c=>{const id=idNum(c.req.param('id')),b=await c.req.json(),paid=money(b.paidAmount),d=await first(db(c),'SELECT id,amount,paid_amount FROM debts WHERE id=?',id);if(!d||paid>Number(d.amount))return json(c,{error:'مبلغ پرداختی نامعتبر است.'},400);if(paid===Number(d.amount)){await run(db(c),'DELETE FROM debts WHERE id=?',id);return json(c,{ok:true,deleted:true,message:'بدهی تسویه و از فهرست بدهکاران حذف شد.'});}await run(db(c),'UPDATE debts SET paid_amount=? WHERE id=?',paid,id);return json(c,{...(await first(db(c),'SELECT * FROM debts WHERE id=?',id)),deleted:false});});
+app.delete('/api/admin/debts/:id',requireFinanceManager,async c=>{await run(db(c),'DELETE FROM debts WHERE id=?',idNum(c.req.param('id')));return json(c,{ok:true});});
 app.get('/api/admin/managers',requireAdmin,async c=>json(c,await all(db(c),'SELECT id,full_name,phone,active,created_at FROM people WHERE is_admin=1 ORDER BY active DESC,full_name')));
 app.post('/api/admin/managers',requireAdmin,async c=>{const b=await c.req.json(),id=idNum(b.personId);const p=await first(db(c),'SELECT id,full_name,phone,active,created_at FROM people WHERE id=? AND active=1 AND is_admin=0',id);if(!p)return json(c,{error:'این فرد پیدا نشد، غیرفعال است یا از قبل مدیر است.'},400);await run(db(c),"UPDATE people SET is_admin=1,role='admin' WHERE id=?",id);return json(c,await first(db(c),'SELECT id,full_name,phone,active,created_at FROM people WHERE id=?',id));});
 app.delete('/api/admin/managers/:id',requireAdmin,async c=>{const id=idNum(c.req.param('id')),me=c.get('user');if(id===Number(me.id))return json(c,{error:'برای حذف دسترسی خودتان، ابتدا با حساب مدیر دیگری وارد شوید.'},400);const count=await first(db(c),'SELECT COUNT(*) count FROM people WHERE is_admin=1 AND active=1');const target=await first(db(c),'SELECT id FROM people WHERE id=? AND is_admin=1 AND active=1',id);if(!target)return json(c,{error:'مدیر فعال پیدا نشد.'},404);if(Number(count.count)<=1)return json(c,{error:'حداقل یک مدیر فعال باید در سامانه باقی بماند.'},400);await run(db(c),"UPDATE people SET is_admin=0,role='user' WHERE id=?",id);return json(c,{ok:true});});
-app.post('/api/admin/people',requireAdmin,async c=>{const b=await c.req.json(),name=String(b.fullName||'').trim(),phone=phoneNorm(b.phone),nid=nationalNorm(b.nationalId);if(!name||phone.length<10||!nid)return json(c,{error:'نام، شماره موبایل معتبر و کد ملی الزامی است.'},400);const hash=await bcrypt.hash(nid,12);try{const r=await run(db(c),"INSERT INTO people(full_name,phone,national_id_hash,role,is_admin,must_change_password,active,created_at) VALUES(?,?,?,'user',0,1,1,?)",name,phone,hash,nowIso());return json(c,{person:await first(db(c),'SELECT id,full_name,phone FROM people WHERE id=?',r.meta.last_row_id),message:'بدهکار با موفقیت اضافه شد. رمز اولیه ورود، کد ملی است.'});}catch{return json(c,{error:'این شماره موبایل قبلاً در سامانه ثبت شده است.'},409);}});
-app.get('/api/admin/people',requireAdmin,async c=>json(c,await all(db(c),`SELECT p.id,p.full_name,p.phone,p.active,p.is_admin,p.created_at,COALESCE(SUM(CASE WHEN d.amount>d.paid_amount THEN d.amount-d.paid_amount ELSE 0 END),0) remaining_total,SUM(CASE WHEN d.amount>d.paid_amount THEN 1 ELSE 0 END) active_debt_count FROM people p LEFT JOIN debts d ON d.person_id=p.id GROUP BY p.id ORDER BY p.active DESC,p.full_name`)));
+app.post('/api/admin/people',requireAdmin,async c=>{const b=await c.req.json(),name=String(b.fullName||'').trim(),phone=phoneNorm(b.phone),nid=nationalNorm(b.nationalId);if(!name||phone.length<10||!nid)return json(c,{error:'نام، شماره موبایل معتبر و کد ملی الزامی است.'},400);const hash=await bcrypt.hash(nid,12),encrypted=await encryptNationalId(nid,c.env.PII_ENCRYPTION_KEY),birthDate=String(b.birthDate||'').trim()||null;try{const r=await run(db(c),"INSERT INTO people(full_name,phone,national_id_hash,national_id_encrypted,birth_date,role,is_admin,must_change_password,active,created_at) VALUES(?,?,?,?,?,'user',0,1,1,?)",name,phone,hash,encrypted,birthDate,nowIso());return json(c,{person:await first(db(c),'SELECT id,full_name,phone FROM people WHERE id=?',r.meta.last_row_id),message:'بدهکار با موفقیت اضافه شد. رمز اولیه ورود، کد ملی است.'});}catch{return json(c,{error:'این شماره موبایل قبلاً در سامانه ثبت شده است.'},409);}});
+app.get('/api/admin/people',requireAdmin,async c=>json(c,await all(db(c),`SELECT p.id,p.full_name,p.phone,p.birth_date,p.active,p.is_admin,p.created_at,COALESCE(SUM(CASE WHEN d.amount>d.paid_amount THEN d.amount-d.paid_amount ELSE 0 END),0) remaining_total,SUM(CASE WHEN d.amount>d.paid_amount THEN 1 ELSE 0 END) active_debt_count FROM people p LEFT JOIN debts d ON d.person_id=p.id GROUP BY p.id ORDER BY p.active DESC,p.full_name`)));
 app.put('/api/admin/people/:id',requireAdmin,async c=>{const b=await c.req.json(),id=idNum(c.req.param('id')),name=String(b.fullName||'').trim(),phone=phoneNorm(b.phone),np=String(b.newPassword||'');if(!id||!name||phone.length<10)return json(c,{error:'نام و شماره موبایل معتبر الزامی است.'},400);if(np&&np.length<10)return json(c,{error:'رمز جدید باید حداقل ۱۰ کاراکتر باشد.'},400);const duplicate=await first(db(c),'SELECT id FROM people WHERE phone=? AND id<>?',phone,id);if(duplicate)return json(c,{error:'این شماره موبایل برای فرد دیگری ثبت شده است.'},409);if(np){const hash=await bcrypt.hash(np,12);await run(db(c),'UPDATE people SET full_name=?,phone=?,national_id_hash=?,must_change_password=1 WHERE id=?',name,phone,hash,id);}else await run(db(c),'UPDATE people SET full_name=?,phone=? WHERE id=?',name,phone,id);const p=await first(db(c),'SELECT id,full_name,phone,active,is_admin FROM people WHERE id=?',id);return p?json(c,{person:p,passwordReset:!!np}):json(c,{error:'فرد پیدا نشد.'},404);});
 app.delete('/api/admin/people/:id',requireAdmin,async c=>{const id=idNum(c.req.param('id')),me=c.get('user');if(id===Number(me.id))return json(c,{error:'امکان حذف حساب مدیر واردشده وجود ندارد.'},400);const p=await first(db(c),'SELECT id,is_admin,active FROM people WHERE id=?',id);if(!p||!p.active)return json(c,{error:'حساب فعال پیدا نشد.'},404);if(p.is_admin){const n=await first(db(c),'SELECT COUNT(*) count FROM people WHERE is_admin=1 AND active=1');if(Number(n.count)<=1)return json(c,{error:'حداقل یک مدیر فعال باید در سامانه باقی بماند.'},400);}await run(db(c),"UPDATE people SET active=0,is_admin=0,role='user' WHERE id=?",id);return json(c,{ok:true,deactivated:true,message:'حساب غیرفعال شد؛ سوابق مالی برای گزارش‌ها محفوظ ماند.'});});
 
 async function readUpload(c){const form=await c.req.formData(),file=form.get('file');if(!file||typeof file.arrayBuffer!=='function')return null;return new Uint8Array(await file.arrayBuffer());}
-app.post('/api/admin/import-people',requireAdmin,async c=>{try{const bytes=await readUpload(c);if(!bytes)return json(c,{error:'فایل اکسل انتخاب نشده است.'},400);const wb=XLSX.read(bytes,{type:'array'}),rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:''});let inserted=0,updated=0,skipped=0;for(const row of rows){const vals={};for(const [k,v] of Object.entries(row))vals[String(k).trim().toLowerCase()]=v;const name=String(vals.name||vals.full_name||vals['نام و نام خانوادگی']||vals['نام']||'').trim(),phone=phoneNorm(vals.phone||vals.mobile||vals['شماره موبایل']||vals['تلفن']||''),nid=nationalNorm(vals.national_id||vals.nationalcode||vals['کد ملی']||vals['کدملی']||'');if(!name||phone.length<10||!nid){skipped++;continue;}const hash=await bcrypt.hash(nid,12),exists=await first(db(c),'SELECT id FROM people WHERE phone=?',phone);if(exists){await run(db(c),'UPDATE people SET full_name=?,national_id_hash=?,active=1 WHERE phone=?',name,hash,phone);updated++;}else{await run(db(c),"INSERT INTO people(full_name,phone,national_id_hash,role,is_admin,must_change_password,active,created_at) VALUES(?,?,?,'user',0,1,1,?)",name,phone,hash,nowIso());inserted++;}}return json(c,{inserted,updated,skipped,total:rows.length});}catch(e){console.error(e);return json(c,{error:'خواندن فایل اکسل ناموفق بود. ستون‌های فایل را بررسی کنید.'},400);}});
-app.get('/api/admin/template',requireAdmin,c=>{const wb=XLSX.utils.book_new(),ws=XLSX.utils.aoa_to_sheet([['نام و نام خانوادگی','شماره موبایل','کد ملی'],['علی رضایی','09120000000','0012345678']]);XLSX.utils.book_append_sheet(wb,ws,'افراد');const bytes=XLSX.write(wb,{type:'array',bookType:'xlsx'});return new Response(bytes,{headers:{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename=people-template.xlsx'}});});
-app.get('/api/admin/export-debts',requireAdmin,async c=>{const rows=await all(db(c),`SELECT p.full_name AS 'نام',p.phone AS 'شماره موبایل',e.title AS 'برنامه',CASE WHEN e.is_legacy=1 THEN NULL ELSE e.event_date END AS 'تاریخ',d.amount AS 'مبلغ بدهی',d.paid_amount AS 'پرداخت شده',d.amount-d.paid_amount AS 'مانده',d.note AS 'توضیحات' FROM debts d JOIN people p ON p.id=d.person_id JOIN events e ON e.id=d.event_id ORDER BY p.full_name`);const ws=XLSX.utils.json_to_sheet(rows),wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'گزارش بدهی‌ها');const bytes=XLSX.write(wb,{type:'array',bookType:'xlsx'});return new Response(bytes,{headers:{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename=debts-report.xlsx'}});});
+app.post('/api/admin/import-people',requireAdmin,async c=>{try{const bytes=await readUpload(c);if(!bytes)return json(c,{error:'فایل اکسل انتخاب نشده است.'},400);const wb=XLSX.read(bytes,{type:'array'}),rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:''});let inserted=0,updated=0,skipped=0;for(const row of rows){const vals={};for(const [k,v] of Object.entries(row))vals[String(k).trim().toLowerCase()]=v;const name=String(vals.name||vals.full_name||vals['نام و نام خانوادگی']||vals['نام']||'').trim(),phone=phoneNorm(vals.phone||vals.mobile||vals['شماره موبایل']||vals['تلفن']||''),nid=nationalNorm(vals.national_id||vals.nationalcode||vals['کد ملی']||vals['کدملی']||''),birthDate=String(vals.birth_date||vals['تاریخ تولد']||vals['تولد']||'').trim()||null;if(!name||phone.length<10||!nid){skipped++;continue;}const hash=await bcrypt.hash(nid,12),encrypted=await encryptNationalId(nid,c.env.PII_ENCRYPTION_KEY),exists=await first(db(c),'SELECT id FROM people WHERE phone=?',phone);if(exists){await run(db(c),'UPDATE people SET full_name=?,national_id_hash=?,national_id_encrypted=?,birth_date=?,active=1 WHERE phone=?',name,hash,encrypted,birthDate,phone);updated++;}else{await run(db(c),"INSERT INTO people(full_name,phone,national_id_hash,national_id_encrypted,birth_date,role,is_admin,must_change_password,active,created_at) VALUES(?,?,?,?,?,'user',0,1,1,?)",name,phone,hash,encrypted,birthDate,nowIso());inserted++;}}return json(c,{inserted,updated,skipped,total:rows.length});}catch(e){console.error(e);return json(c,{error:'خواندن فایل اکسل ناموفق بود. ستون‌های فایل را بررسی کنید.'},400);}});
+app.get('/api/admin/template',requireAdmin,c=>{const wb=XLSX.utils.book_new(),ws=XLSX.utils.aoa_to_sheet([['نام و نام خانوادگی','شماره موبایل','کد ملی','تاریخ تولد'],['نمونه کاربر','09120000000','0012345678','2010-03-21']]);XLSX.utils.book_append_sheet(wb,ws,'افراد');const bytes=XLSX.write(wb,{type:'array',bookType:'xlsx'});return new Response(bytes,{headers:{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename=people-template.xlsx'}});});
+app.get('/api/admin/export-debts',requireFinanceManager,async c=>{const rows=await all(db(c),`SELECT p.full_name AS 'نام',p.phone AS 'شماره موبایل',e.title AS 'برنامه',CASE WHEN e.is_legacy=1 THEN NULL ELSE e.event_date END AS 'تاریخ',d.amount AS 'مبلغ بدهی',d.paid_amount AS 'پرداخت شده',d.amount-d.paid_amount AS 'مانده',d.note AS 'توضیحات' FROM debts d JOIN people p ON p.id=d.person_id JOIN events e ON e.id=d.event_id ORDER BY p.full_name`);const ws=XLSX.utils.json_to_sheet(rows),wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'گزارش بدهی‌ها');const bytes=XLSX.write(wb,{type:'array',bookType:'xlsx'});return new Response(bytes,{headers:{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename=debts-report.xlsx'}});});
 app.get('/api/admin/login-history',requireAdmin,async c=>json(c,await all(db(c),`SELECT h.id,p.full_name,p.phone,h.logged_at FROM login_history h JOIN people p ON p.id=h.person_id ORDER BY h.logged_at DESC LIMIT 500`)));
+
+
+// ---------------- Cultural portal modules ----------------
+const getDeptMembership = async (env, personId, departmentId) =>
+  first(env.DB,'SELECT permission FROM department_members WHERE person_id=? AND department_id=?',personId,departmentId);
+async function canManageDept(env,user,departmentId) {
+  if(user.is_admin || user.role==='admin') return true;
+  const m=await getDeptMembership(env,user.id,departmentId);
+  return !!m && ['manager','editor'].includes(m.permission);
+}
+async function canViewDept(env,user,departmentId) {
+  if(user.is_admin || user.role==='admin') return true;
+  return !!(await getDeptMembership(env,user.id,departmentId));
+}
+function safeJson(value) { try { return JSON.parse(value); } catch { return null; } }
+async function sendPushToPeople(env,personIds,payload) {
+  if(!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY || !env.VAPID_SUBJECT) return {sent:0,configured:false};
+  const ids=[...new Set(personIds.map(Number).filter(Boolean))];
+  if(!ids.length) return {sent:0,configured:true};
+  const placeholders=ids.map(()=>'?').join(',');
+  const subs=await all(env.DB,`SELECT id,person_id,endpoint,subscription_json FROM push_subscriptions WHERE person_id IN (${placeholders})`,...ids);
+  let sent=0;
+  for(const s of subs) {
+    try {
+      const subscription=safeJson(s.subscription_json);
+      if(!subscription) throw new Error('bad subscription');
+      const req=await buildPushPayload({data:JSON.stringify(payload),options:{ttl:3600}},subscription,{
+        subject:env.VAPID_SUBJECT,publicKey:env.VAPID_PUBLIC_KEY,privateKey:env.VAPID_PRIVATE_KEY
+      });
+      const response=await fetch(subscription.endpoint,req);
+      if(response.status===404 || response.status===410) {
+        await run(env.DB,'DELETE FROM push_subscriptions WHERE id=?',s.id);
+      } else if(!response.ok) {
+        console.warn('Push provider rejected subscription',response.status);
+      } else {
+        sent++;
+        await run(env.DB,'UPDATE push_subscriptions SET last_used_at=? WHERE id=?',nowIso(),s.id);
+      }
+    } catch(e) { console.warn('Push delivery failed:',e.message); }
+  }
+  return {sent,configured:true};
+}
+async function publishAnnouncement(env,announcementId) {
+  const a=await first(env.DB,'SELECT * FROM announcements WHERE id=?',announcementId);
+  if(!a || a.status!=='scheduled') return;
+  await run(env.DB,"UPDATE announcements SET status='published',published_at=? WHERE id=?",nowIso(),announcementId);
+  let recipients=[];
+  if(a.audience==='all' || !a.department_id) {
+    recipients=await all(env.DB,'SELECT id FROM people WHERE active=1');
+  } else {
+    recipients=await all(env.DB,'SELECT person_id id FROM department_members WHERE department_id=?',a.department_id);
+  }
+  const result=await sendPushToPeople(env,recipients.map(x=>x.id),{
+    title:a.title,body:a.body.slice(0,180),url:'/'
+  });
+  await run(env.DB,'INSERT INTO notification_log(announcement_id,recipient_count,sent_count,created_at) VALUES(?,?,?,?)',
+    a.id,recipients.length,result.sent,nowIso());
+}
+app.get('/api/departments',requireAuth,async c=>{
+  const u=c.get('user');
+  const rows=await all(db(c),`SELECT d.id,d.slug,d.title,d.description,d.active,dm.permission
+    FROM departments d LEFT JOIN department_members dm ON dm.department_id=d.id AND dm.person_id=?
+    WHERE d.active=1 ORDER BY d.id`,u.id);
+  return json(c,rows.map(d=>({...d,canManage:!!(u.is_admin||u.role==='admin'||['manager','editor'].includes(d.permission))})));
+});
+app.get('/api/admin/departments/:id/members',requireAdmin,async c=>{
+  const id=idNum(c.req.param('id'));
+  return json(c,await all(db(c),`SELECT dm.id,dm.permission,p.id person_id,p.full_name,p.phone
+    FROM department_members dm JOIN people p ON p.id=dm.person_id WHERE dm.department_id=? ORDER BY p.full_name`,id));
+});
+app.post('/api/admin/departments/:id/members',requireAdmin,async c=>{
+  const id=idNum(c.req.param('id')),b=await c.req.json(),pid=idNum(b.personId);
+  const permission=['manager','editor','viewer'].includes(b.permission)?b.permission:'manager';
+  const p=await first(db(c),'SELECT id FROM people WHERE id=? AND active=1',pid);
+  const d=await first(db(c),'SELECT id FROM departments WHERE id=? AND active=1',id);
+  if(!p||!d)return json(c,{error:'فرد یا واحد معتبر نیست.'},400);
+  await run(db(c),`INSERT INTO department_members(department_id,person_id,permission) VALUES(?,?,?)
+    ON CONFLICT(department_id,person_id) DO UPDATE SET permission=excluded.permission`,id,pid,permission);
+  return json(c,{ok:true});
+});
+app.delete('/api/admin/departments/:id/members/:personId',requireAdmin,async c=>{
+  await run(db(c),'DELETE FROM department_members WHERE department_id=? AND person_id=?',
+    idNum(c.req.param('id')),idNum(c.req.param('personId')));
+  return json(c,{ok:true});
+});
+app.get('/api/announcements',requireAuth,async c=>{
+  const u=c.get('user');
+  const rows=await all(db(c),`SELECT a.id,a.department_id,d.title department_title,a.author_id,p.full_name author_name,
+    a.title,a.body,a.category,a.audience,a.status,a.publish_at,a.published_at,a.created_at,a.cost_amount,a.min_age,a.max_age,a.location,a.registration_deadline,a.registration_enabled
+    FROM announcements a LEFT JOIN departments d ON d.id=a.department_id
+    LEFT JOIN people p ON p.id=a.author_id
+    WHERE a.status='published' AND ((?=1) OR a.audience='all' OR a.department_id IN
+      (SELECT department_id FROM department_members WHERE person_id=?))
+    ORDER BY COALESCE(a.published_at,a.created_at) DESC LIMIT 100`,(u.is_admin||u.role==='admin')?1:0,u.id);
+  return json(c,rows);
+});
+app.post('/api/announcements',requireAuth,async c=>{
+  const u=c.get('user'),b=await c.req.json(),dept=idNum(b.departmentId),title=String(b.title||'').trim(),body=String(b.body||'').trim();
+  if(!title||!body)return json(c,{error:'عنوان و متن اطلاعیه الزامی است.'},400);
+  if(dept && !(await canManageDept(c.env,u,dept)))return json(c,{error:'برای انتشار در این واحد دسترسی مدیریتی ندارید.'},403);
+  if(!dept && !(u.is_admin||u.role==='admin'))return json(c,{error:'انتشار اطلاعیه عمومی فقط در اختیار مدیر مرکزی است.'},403);
+  const audience=(dept && !(u.is_admin||u.role==='admin'))?'department':(b.audience==='department'?'department':'all');
+  if(audience==='department' && !dept)return json(c,{error:'برای اطلاعیه واحدی، ابتدا یک واحد را انتخاب کنید.'},400);
+  const publishAt=b.publishAt?new Date(b.publishAt).toISOString():nowIso();
+  if(Number.isNaN(new Date(publishAt).getTime()))return json(c,{error:'زمان انتشار معتبر نیست.'},400);
+  const cost=Math.max(0,Math.round(Number(b.costAmount)||0)),minAge=b.minAge===''||b.minAge===null?null:Number(b.minAge),maxAge=b.maxAge===''||b.maxAge===null?null:Number(b.maxAge);
+  if((minAge!==null&&(!Number.isInteger(minAge)||minAge<0||minAge>120))||(maxAge!==null&&(!Number.isInteger(maxAge)||maxAge<0||maxAge>120))||(minAge!==null&&maxAge!==null&&minAge>maxAge))return json(c,{error:'محدوده سنی معتبر نیست.'},400);
+  const status='scheduled';
+  const r=await run(db(c),`INSERT INTO announcements(department_id,author_id,title,body,category,audience,status,publish_at,created_at,cost_amount,min_age,max_age,location,registration_deadline,registration_enabled)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,dept||null,u.id,title,body,String(b.category||'اطلاعیه'),audience,status,publishAt,nowIso(),cost,minAge,maxAge,String(b.location||''),b.registrationDeadline||null,b.registrationEnabled?1:0);
+  if(new Date(publishAt).getTime()<=Date.now()) await publishAnnouncement(c.env,r.meta.last_row_id);
+  return json(c,{id:r.meta.last_row_id,status:status==='scheduled'&&new Date(publishAt).getTime()<=Date.now()?'published':status});
+});
+app.get('/api/admin/announcements',requireAuth,async c=>{
+  const u=c.get('user');
+  if(!(u.is_admin||u.role==='admin'))return json(c,{error:'دسترسی مدیر مرکزی لازم است.'},403);
+  return json(c,await all(db(c),`SELECT a.*,d.title department_title,p.full_name author_name FROM announcements a
+    LEFT JOIN departments d ON d.id=a.department_id JOIN people p ON p.id=a.author_id
+    ORDER BY a.created_at DESC LIMIT 200`));
+});
+app.post('/api/requests',requireAuth,async c=>{
+  const u=c.get('user'),b=await c.req.json(),subject=String(b.subject||'').trim(),message=String(b.message||'').trim(),dept=idNum(b.departmentId);
+  if(!subject||!message)return json(c,{error:'موضوع و متن پیام الزامی است.'},400);
+  if(dept && !(await first(db(c),'SELECT id FROM departments WHERE id=? AND active=1',dept)))return json(c,{error:'واحد انتخاب‌شده معتبر نیست.'},400);
+  const r=await run(db(c),'INSERT INTO requests(person_id,department_id,kind,subject,message,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
+    u.id,dept||null,String(b.kind||'درخواست'),subject,message,nowIso(),nowIso());
+  return json(c,{ok:true,id:r.meta.last_row_id});
+});
+app.get('/api/requests/mine',requireAuth,async c=>json(c,await all(db(c),`SELECT r.id,r.kind,r.subject,r.message,r.status,r.response,r.created_at,d.title department_title
+  FROM requests r LEFT JOIN departments d ON d.id=r.department_id WHERE r.person_id=? ORDER BY r.created_at DESC LIMIT 100`,c.get('user').id)));
+app.get('/api/requests/manage',requireAuth,async c=>{
+  const u=c.get('user');
+  if(u.is_admin||u.role==='admin')return json(c,await all(db(c),`SELECT r.*,p.full_name,p.phone,d.title department_title FROM requests r
+    JOIN people p ON p.id=r.person_id LEFT JOIN departments d ON d.id=r.department_id ORDER BY r.created_at DESC LIMIT 300`));
+  const depts=await all(db(c),`SELECT department_id FROM department_members WHERE person_id=? AND permission IN ('manager','editor')`,u.id);
+  if(!depts.length)return json(c,{error:'دسترسی مدیریت درخواست‌ها ندارید.'},403);
+  const ids=depts.map(x=>x.department_id),ph=ids.map(()=>'?').join(',');
+  return json(c,await all(db(c),`SELECT r.*,p.full_name,p.phone,d.title department_title FROM requests r
+    JOIN people p ON p.id=r.person_id LEFT JOIN departments d ON d.id=r.department_id
+    WHERE r.department_id IN (${ph}) ORDER BY r.created_at DESC LIMIT 300`,...ids));
+});
+app.patch('/api/requests/:id',requireAuth,async c=>{
+  const u=c.get('user'),id=idNum(c.req.param('id')),b=await c.req.json();
+  const r=await first(db(c),'SELECT id,department_id FROM requests WHERE id=?',id);
+  if(!r)return json(c,{error:'درخواست پیدا نشد.'},404);
+  if(!(u.is_admin||u.role==='admin') && !(await canManageDept(c.env,u,r.department_id)))return json(c,{error:'دسترسی تغییر این درخواست را ندارید.'},403);
+  const status=['new','reviewing','answered','closed'].includes(b.status)?b.status:'reviewing';
+  await run(db(c),'UPDATE requests SET status=?,response=?,handled_by=?,updated_at=? WHERE id=?',
+    status,String(b.response||''),u.id,nowIso(),id);
+  return json(c,{ok:true});
+});
+app.get('/api/media',requireAuth,async c=>{
+  const u=c.get('user');
+  return json(c,await all(db(c),`SELECT m.id,m.department_id,d.title department_title,m.author_id,p.full_name author_name,
+    m.title,m.description,m.media_url,m.media_type,m.visibility,m.created_at FROM media_items m
+    LEFT JOIN departments d ON d.id=m.department_id JOIN people p ON p.id=m.author_id
+    WHERE (?=1) OR m.visibility='public' OR m.author_id=? OR m.department_id IN
+      (SELECT department_id FROM department_members WHERE person_id=?) ORDER BY m.created_at DESC LIMIT 100`,(u.is_admin||u.role==='admin')?1:0,u.id,u.id));
+});
+app.post('/api/media',requireAuth,async c=>{
+  const u=c.get('user'),b=await c.req.json(),dept=idNum(b.departmentId),title=String(b.title||'').trim(),url=String(b.url||'').trim();
+  if(!title||!url||!(url.startsWith('https://')||(url.startsWith('/')&&!url.startsWith('//'))))return json(c,{error:'عنوان و نشانی HTTPS معتبر الزامی است.'},400);
+  if(dept && !(await canManageDept(c.env,u,dept)))return json(c,{error:'برای انتشار در این واحد دسترسی ندارید.'},403);
+  if(!dept && !(u.is_admin||u.role==='admin'))return json(c,{error:'انتشار رسانه عمومی فقط در اختیار مدیر مرکزی است.'},403);
+  const r=await run(db(c),'INSERT INTO media_items(department_id,author_id,title,description,media_url,media_type,visibility,created_at) VALUES(?,?,?,?,?,?,?,?)',
+    dept||null,u.id,title,String(b.description||''),url,['image','video','link'].includes(b.type)?b.type:'link',b.visibility==='members'?'members':'public',nowIso());
+  return json(c,{ok:true,id:r.meta.last_row_id});
+});
+app.get('/api/push/public-key',requireAuth,c=>json(c,{publicKey:c.env.VAPID_PUBLIC_KEY||null}));
+app.post('/api/push/subscribe',requireAuth,async c=>{
+  const u=c.get('user'),sub=await c.req.json();
+  if(!sub?.endpoint || !sub?.keys?.p256dh || !sub?.keys?.auth || !String(sub.endpoint).startsWith('https://'))
+    return json(c,{error:'اطلاعات اشتراک اعلان معتبر نیست.'},400);
+  await run(db(c),`INSERT INTO push_subscriptions(person_id,endpoint,subscription_json,created_at) VALUES(?,?,?,?)
+    ON CONFLICT(endpoint) DO UPDATE SET person_id=excluded.person_id,subscription_json=excluded.subscription_json`,
+    u.id,sub.endpoint,JSON.stringify(sub),nowIso());
+  return json(c,{ok:true});
+});
+app.delete('/api/push/subscribe',requireAuth,async c=>{
+  const u=c.get('user'),b=await c.req.json().catch(()=>({}));
+  if(b.endpoint)await run(db(c),'DELETE FROM push_subscriptions WHERE person_id=? AND endpoint=?',u.id,String(b.endpoint));
+  else await run(db(c),'DELETE FROM push_subscriptions WHERE person_id=?',u.id);
+  return json(c,{ok:true});
+});
+app.post('/api/push/send',requireAuth,async c=>{
+  const u=c.get('user'),b=await c.req.json(),dept=idNum(b.departmentId);
+  if(dept && !(await canManageDept(c.env,u,dept)))return json(c,{error:'دسترسی ارسال اعلان به این واحد را ندارید.'},403);
+  if(!dept && !(u.is_admin||u.role==='admin'))return json(c,{error:'ارسال اعلان عمومی فقط در اختیار مدیر مرکزی است.'},403);
+  const title=String(b.title||'').trim(),body=String(b.body||'').trim();
+  if(!title||!body)return json(c,{error:'عنوان و متن اعلان الزامی است.'},400);
+  let ids;
+  if(dept)ids=(await all(db(c),'SELECT person_id id FROM department_members WHERE department_id=?',dept)).map(x=>x.id);
+  else ids=(await all(db(c),'SELECT id FROM people WHERE active=1')).map(x=>x.id);
+  const result=await sendPushToPeople(c.env,ids,{title,body,url:'/'});
+  return json(c,{ok:true,recipients:ids.length,sent:result.sent,configured:result.configured});
+});
+app.get('/api/admin/notifications/log',requireAdmin,async c=>json(c,await all(db(c),`SELECT n.*,a.title FROM notification_log n LEFT JOIN announcements a ON a.id=n.announcement_id ORDER BY n.created_at DESC LIMIT 100`)));
+
+async function runScheduled(env) {
+  const due=await all(env.DB,`SELECT id FROM announcements WHERE status='scheduled' AND publish_at<=? ORDER BY publish_at LIMIT 100`,nowIso());
+  for(const item of due) await publishAnnouncement(env,item.id);
+}
 
 // ---------------- Soroush Plus bot (Cloudflare Workers + D1) ----------------
 const spDigits = value => String(value ?? '')
@@ -381,4 +610,4 @@ app.post('/api/soroush/setup',async c=>{
 
 app.onError((err,c)=>{console.error(err);return json(c,{error:'خطای داخلی سرور.'},500);});
 app.notFound(c=>c.req.path.startsWith('/api/')?json(c,{error:'مسیر موردنظر پیدا نشد.'},404):c.env.ASSETS.fetch(c.req.raw));
-export default {fetch:app.fetch};
+export default {fetch:app.fetch, scheduled(controller,env,ctx){ctx.waitUntil(runScheduled(env));}};

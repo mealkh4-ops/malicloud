@@ -2,12 +2,13 @@
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>سامانه مالی پایگاه</title>
+<title>سامانه جامع فرهنگی مجموعه</title>
+<link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#315ec4">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <div class="bg"></div>
-<header><div class="brand"><div class="logo">م</div><div><strong>سامانه مالی پایگاه</strong><small>مدیریت شفاف تعهدات مالی</small></div></div><div class="header-actions"><button id="themeToggle" class="btn ghost" type="button" aria-label="تغییر تم" aria-pressed="false">🌙 تم تاریک</button><button id="logout" class="btn ghost hidden">خروج</button></div></header>
+<header><div class="brand"><div class="logo">م</div><div><strong>سامانه جامع فرهنگی مجموعه</strong><small>همراه مجموعه، در همه برنامه‌ها</small></div></div><div class="header-actions"><button id="themeToggle" class="btn ghost" type="button" aria-label="تغییر تم" aria-pressed="false">🌙 تم تاریک</button><button id="logout" class="btn ghost hidden">خروج</button></div></header>
 <main>
 <section id="login" class="login card">
   <div class="eyebrow">سامانه یکپارچه مالی</div><h1>خوش آمدید</h1><p class="muted">برای مشاهده اطلاعات حساب خود وارد شوید.</p>
@@ -53,9 +54,104 @@
       <div class="table-wrap"><table><thead><tr><th>نام و نام خانوادگی</th><th>نام کاربری (موبایل)</th><th>مانده بدهی</th><th>وضعیت حساب</th><th>نوع حساب</th><th>عملیات</th></tr></thead><tbody id="peopleRows"></tbody></table></div>
     </section>
     <section id="tab-managers" class="tab-panel card hidden"><div class="section-title"><h2>مدیران سامانه</h2><button id="refreshManagers" class="btn secondary" type="button">بروزرسانی</button></div><p class="muted">برای افزودن مدیر، یک فرد ثبت‌شده در سامانه را جست‌وجو و انتخاب کنید. مدیر همچنان می‌تواند بدهکار باشد و بدهی‌هایش محفوظ می‌ماند. حذف مدیر فقط دسترسی مدیریتی را می‌گیرد و حساب بدهکاری او را حذف نمی‌کند.</p><form id="addManagerForm"><label>انتخاب فرد برای اعطای دسترسی مدیریت</label><input id="managerSearch" autocomplete="off" placeholder="نام یا شماره موبایل فرد..."><div id="managerSuggestions" class="suggestions"></div><input type="hidden" id="managerPersonId" name="personId"><button class="btn primary" type="submit">افزودن مدیر</button></form><h3>فهرست مدیران</h3><div id="managerList" class="stack"></div></section>
-    <section id="tab-people" class="tab-panel card hidden"><h2>افزودن بدهکار</h2><div class="tabs sub-tabs"><button type="button" class="tab active" data-person-mode="manual">افزودن دستی</button><button type="button" class="tab" data-person-mode="excel">افزودن با اکسل</button></div><div id="addPersonManual"><p class="muted">اطلاعات فرد را وارد کنید. رمز اولیه ورود او کد ملی است و در اولین ورود باید آن را تغییر دهد.</p><form id="addPersonForm" class="form-grid"><label>نام و نام خانوادگی<input name="fullName" required placeholder="مثلاً علی رضایی"></label><label>شماره موبایل<input name="phone" inputmode="tel" required placeholder="0912..."></label><label>کد ملی<input name="nationalId" inputmode="numeric" required placeholder="کد ملی"></label><button class="btn primary" type="submit">ثبت بدهکار</button></form><p id="addPersonMsg" class="muted"></p></div><div id="addPersonExcel" class="hidden"><p class="muted">فایل باید شامل ستون‌های نام و نام خانوادگی، شماره موبایل و کد ملی باشد. ردیف اول عنوان ستون‌ها باشد.</p><a class="btn secondary" href="/api/admin/template">دریافت قالب اکسل</a><form id="excelForm" class="upload"><input type="file" name="file" accept=".xlsx,.xls" required><button class="btn primary">بارگذاری و افزودن بدهکاران</button></form><p id="excelMsg"></p></div></section>
+    <section id="tab-people" class="tab-panel card hidden"><h2>افزودن بدهکار</h2><div class="tabs sub-tabs"><button type="button" class="tab active" data-person-mode="manual">افزودن دستی</button><button type="button" class="tab" data-person-mode="excel">افزودن با اکسل</button></div><div id="addPersonManual"><p class="muted">اطلاعات فرد را وارد کنید. رمز اولیه ورود او کد ملی است و در اولین ورود باید آن را تغییر دهد.</p><form id="addPersonForm" class="form-grid"><label>نام و نام خانوادگی<input name="fullName" required placeholder="مثلاً علی رضایی"></label><label>شماره موبایل<input name="phone" inputmode="tel" required placeholder="0912..."></label><label>کد ملی<input name="nationalId" inputmode="numeric" required placeholder="کد ملی"></label><label>تاریخ تولد<input name="birthDate" type="date"></label><button class="btn primary" type="submit">ثبت بدهکار</button></form><p id="addPersonMsg" class="muted"></p></div><div id="addPersonExcel" class="hidden"><p class="muted">فایل باید شامل ستون‌های نام و نام خانوادگی، شماره موبایل و کد ملی باشد. ردیف اول عنوان ستون‌ها باشد.</p><a class="btn secondary" href="/api/admin/template">دریافت قالب اکسل</a><form id="excelForm" class="upload"><input type="file" name="file" accept=".xlsx,.xls" required><button class="btn primary">بارگذاری و افزودن بدهکاران</button></form><p id="excelMsg"></p></div></section>
   </div>
+
+<section id="portalModules" class="card" style="margin-top:24px">
+  <div class="section-title"><div><div class="eyebrow">سامانه جامع فرهنگی</div><h2>فضای مجموعه</h2></div><button id="enablePush" class="btn secondary" type="button">🔔 فعال‌سازی اعلان گوشی</button></div>
+  <div class="tabs" id="portalTabs">
+    <button class="tab active" data-portal-tab="announcements">اطلاعیه‌ها</button>
+    <button class="tab" data-portal-tab="departments">واحدها و داشبوردها</button>
+    <button class="tab" data-portal-tab="requests">درخواست و انتقاد</button>
+    <button class="tab" data-portal-tab="media">گزارش تصویری</button>
+    <button class="tab" data-portal-tab="manage">مدیریت واحد</button>
+  </div>
+  <section id="portal-announcements" class="portal-panel">
+    <div id="announcementList" class="stack"></div>
+    <div id="announcementComposer" class="card hidden" style="margin-top:18px">
+      <h3>انتشار اطلاعیه یا زمان‌بندی</h3>
+      <form id="announcementForm">
+        <label>واحد منتشرکننده<select id="announcementDepartment" name="departmentId"></select></label>
+        <label>عنوان<input name="title" required maxlength="160"></label>
+        <label>متن اطلاعیه<textarea name="body" required rows="4"></textarea></label>
+        <label>دسته‌بندی<input name="category" value="اطلاعیه"></label>
+        <label>هزینه (تومان)<input name="costAmount" type="number" min="0" value="0"></label>
+        <label>حداقل سن<input name="minAge" type="number" min="0" max="120"></label>
+        <label>حداکثر سن<input name="maxAge" type="number" min="0" max="120"></label>
+        <label>مکان برنامه<input name="location"></label>
+        <label>مهلت ثبت‌نام<input name="registrationDeadline" type="datetime-local"></label>
+        <label><input name="registrationEnabled" type="checkbox" value="1"> امکان ثبت‌نام/عضویت از طریق ارسال درخواست</label>
+        <label>مخاطبان<select name="audience"><option value="all">همه اعضا</option><option value="department">اعضای همان واحد</option></select></label>
+        <label>زمان انتشار<input name="publishAt" type="datetime-local"></label>
+        <button class="btn primary">ثبت و قرار دادن در صف انتشار</button>
+      </form>
+      <p class="muted">اطلاعیه زمان‌بندی‌شده با اجرای زمان‌بند Cloudflare منتشر می‌شود.</p>
+    </div>
+  </section>
+  <section id="portal-departments" class="portal-panel hidden">
+    <p class="muted">هر واحد داشبورد و سطح دسترسی مستقل دارد. مدیر هر واحد فقط محتوای واحد خودش را مدیریت می‌کند.</p>
+    <div id="departmentCards" class="stack"></div>
+  </section>
+  <section id="portal-requests" class="portal-panel hidden">
+    <div class="card">
+      <h3>ارسال درخواست، پیشنهاد یا انتقاد</h3>
+      <form id="requestForm">
+        <label>نوع پیام<select name="kind"><option>درخواست</option><option>ثبت‌نام / عضویت</option><option>انتقاد</option><option>پیشنهاد</option><option>گزارش</option></select></label>
+        <label>واحد مرتبط<select id="requestDepartment" name="departmentId"></select></label>
+        <label>موضوع<input name="subject" required maxlength="160"></label>
+        <label>متن پیام<textarea name="message" rows="4" required></textarea></label>
+        <button class="btn primary">ارسال پیام</button>
+      </form>
+    </div>
+    <h3>پیگیری پیام‌های من</h3><div id="myRequests" class="stack"></div>
+  </section>
+  <section id="portal-media" class="portal-panel hidden">
+    <div id="mediaList" class="stack"></div>
+    <div class="card" id="mediaComposer" style="margin-top:18px">
+      <h3>ثبت نمونه‌کار یا گزارش رسانه‌ای</h3>
+      <form id="mediaForm">
+        <label>واحد<select id="mediaDepartment" name="departmentId"></select></label>
+        <label>عنوان<input name="title" required></label>
+        <label>توضیحات<textarea name="description" rows="2"></textarea></label>
+        <label>نشانی فایل (HTTPS)<input name="url" type="url" placeholder="https://..." required></label>
+        <label>نوع<select name="type"><option value="image">تصویر</option><option value="video">ویدئو</option><option value="link">پیوند</option></select></label>
+        <label>نمایش<select name="visibility"><option value="public">عمومی</option><option value="members">اعضای مجموعه</option></select></label>
+        <button class="btn primary">ثبت محتوا</button>
+      </form>
+    </div>
+  </section>
+  <section id="portal-manage" class="portal-panel hidden">
+    <div id="departmentManagerPanel" class="hidden">
+      <h3>داشبورد واحدهای تحت مدیریت</h3>
+      <div id="managedDepartments" class="stack"></div>
+    </div>
+    <div id="requestManagerPanel" class="hidden">
+      <h3>درخواست‌های ارجاع‌شده به واحدهای شما</h3>
+      <div id="managedRequests" class="stack"></div>
+    </div>
+    <div id="adminDepartmentMembers" class="card hidden" style="margin-top:16px">
+      <h3>تخصیص مسئول واحد</h3>
+      <form id="departmentMemberForm">
+        <label>واحد<select id="memberDepartment" name="departmentId"></select></label>
+        <label>شناسه عددی حساب عضو<input name="personId" type="number" min="1" required></label>
+        <label>سطح دسترسی<select name="permission"><option value="manager">مدیر واحد</option><option value="editor">مسئول محتوا</option><option value="viewer">مشاهده‌گر</option></select></label>
+        <button class="btn primary">ثبت دسترسی</button>
+      </form>
+      <p class="muted">شناسه حساب را مدیر مرکزی از فهرست افراد مشاهده می‌کند. تخصیص دسترسی فقط توسط مدیر مرکزی انجام می‌شود.</p>
+    </div>
+    <div id="pushComposer" class="card hidden" style="margin-top:16px">
+      <h3>ارسال اعلان فوری به گوشی‌ها</h3>
+      <form id="pushForm">
+        <label>مخاطبان<select id="pushDepartment" name="departmentId"></select></label>
+        <label>عنوان<input name="title" required></label>
+        <label>متن اعلان<textarea name="body" rows="3" required></textarea></label>
+        <button class="btn primary">ارسال اعلان</button>
+      </form>
+      <p class="muted">ارسال فقط به کاربرانی انجام می‌شود که اعلان گوشی را فعال کرده باشند.</p>
+    </div>
+  </section>
 </section>
+
 <dialog id="personEditDialog" class="person-dialog">
   <form id="personEditForm" method="dialog">
     <h2>ویرایش اطلاعات فرد</h2>

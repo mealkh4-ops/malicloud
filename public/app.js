@@ -36,10 +36,15 @@ async function boot(){
 }
 async function showApp(){
  $("#login").classList.add("hidden");$("#app").classList.remove("hidden");$("#logout").classList.remove("hidden");
- $("#hello").textContent="سلام، "+me.name;$("#subtitle").textContent=me.role==="admin"?"به پنل مدیریت سامانه مالی پایگاه خوش آمدید.":"گزارش وضعیت حساب و بدهی‌های شما";
+ $("#hello").textContent="سلام، "+me.name;$("#subtitle").textContent=me.role==="admin"?"به پنل مدیریت مرکزی خوش آمدید.":me.financeManager?"به پنل مدیریت امور مالی خوش آمدید.":"گزارش وضعیت حساب و بدهی‌های شما";
  $("#changeBox").classList.toggle("hidden",!me.mustChangePassword);
- if(me.role==="admin"){ $("#adminView").classList.remove("hidden");$("#userView").classList.add("hidden");await loadAdmin();}
+ if(me.role==="admin"||me.financeManager){
+   $("#adminView").classList.remove("hidden");$("#userView").classList.add("hidden");
+   document.querySelectorAll('[data-tab="people-list"],[data-tab="people"],[data-tab="managers"]').forEach(el=>el.classList.toggle("hidden",me.role!=="admin"));
+   await loadAdmin();
+ }
  else {$("#userView").classList.remove("hidden");$("#adminView").classList.add("hidden");await loadUser();}
+ await loadPortal();
 }
 $("#loginForm").addEventListener("submit",async e=>{e.preventDefault();$("#loginError").textContent="";const f=new FormData(e.target);try{const x=await api("/api/auth/login",{method:"POST",body:JSON.stringify({phone:f.get("phone"),password:f.get("password")})});me=x.user;e.target.reset();await showApp()}catch(err){$("#loginError").textContent=err.message}});
 $("#logout").onclick=async()=>{await api("/api/auth/logout",{method:"POST"});me=null;showLogin()};
@@ -129,7 +134,129 @@ $("#managerSearch").addEventListener("input",()=>{clearTimeout(managerSearchTime
 $("#addManagerForm").addEventListener("submit",async e=>{e.preventDefault();const personId=$("#managerPersonId").value;if(!personId)return toast("ابتدا یک فرد را از پیشنهادها انتخاب کنید.");try{await api("/api/admin/managers",{method:"POST",body:JSON.stringify({personId})});toast("دسترسی مدیریت با موفقیت اضافه شد؛ حساب بدهکاری فرد نیز حفظ شد.");e.target.reset();$("#managerPersonId").value="";$("#managerSuggestions").innerHTML="";await loadManagers();}catch(err){toast(err.message)}});
 // Choose manual or Excel workflow for adding debtors.
 document.querySelectorAll("[data-person-mode]").forEach(b=>b.addEventListener("click",()=>{document.querySelectorAll("[data-person-mode]").forEach(x=>x.classList.toggle("active",x===b));const excel=b.dataset.personMode==="excel";$("#addPersonManual").classList.toggle("hidden",excel);$("#addPersonExcel").classList.toggle("hidden",!excel)}));
-$("#addPersonForm").addEventListener("submit",async e=>{e.preventDefault();const f=new FormData(e.target);try{const result=await api("/api/admin/people",{method:"POST",body:JSON.stringify({fullName:f.get("fullName"),phone:f.get("phone"),nationalId:f.get("nationalId")})});$("#addPersonMsg").textContent=result.message;e.target.reset();toast("بدهکار اضافه شد");await loadAdmin()}catch(err){$("#addPersonMsg").textContent=err.message;toast(err.message)}});
+$("#addPersonForm").addEventListener("submit",async e=>{e.preventDefault();const f=new FormData(e.target);try{const result=await api("/api/admin/people",{method:"POST",body:JSON.stringify({fullName:f.get("fullName"),phone:f.get("phone"),nationalId:f.get("nationalId"),birthDate:f.get("birthDate")})});$("#addPersonMsg").textContent=result.message;e.target.reset();toast("بدهکار اضافه شد");await loadAdmin()}catch(err){$("#addPersonMsg").textContent=err.message;toast(err.message)}});
 $("#excelForm").addEventListener("submit",async e=>{e.preventDefault();const fd=new FormData(e.target);try{const x=await api("/api/admin/import-people",{method:"POST",body:fd});$("#excelMsg").textContent=`انجام شد؛ جدید: ${fmt(x.inserted)}، به‌روزرسانی: ${fmt(x.updated)}، ردشده: ${fmt(x.skipped)} از ${fmt(x.total)} ردیف.`;e.target.reset();toast("اطلاعات اکسل پردازش شد");await loadAdmin()}catch(err){$("#excelMsg").textContent=err.message}});
 $("#export").onclick=()=>{window.location.href="/api/admin/export-debts"};
+
+// ---------------- Cultural portal UI ----------------
+let portalDepartments=[];
+const deptName = id => portalDepartments.find(d=>Number(d.id)===Number(id))?.title || 'عمومی';
+function fillDeptSelect(el, includeAll=true) {
+  if(!el)return;
+  el.innerHTML=(includeAll?'<option value="">عمومی / همه مجموعه</option>':'')+portalDepartments.map(d=>`<option value="${d.id}">${esc(d.title)}</option>`).join('');
+}
+function portalTab(name) {
+  document.querySelectorAll('[data-portal-tab]').forEach(b=>b.classList.toggle('active',b.dataset.portalTab===name));
+  document.querySelectorAll('.portal-panel').forEach(p=>p.classList.toggle('hidden',p.id!=='portal-'+name));
+  if(name==='requests')loadMyRequests().catch(e=>toast(e.message));
+  if(name==='media')loadMedia().catch(e=>toast(e.message));
+  if(name==='manage')loadManagePortal().catch(e=>toast(e.message));
+}
+async function loadPortal() {
+  try {
+    portalDepartments=await api('/api/departments');
+    ['requestDepartment'].forEach(id=>{const el=document.getElementById(id);if(el)fillDeptSelect(el,true);});
+    const managed=me.role==='admin'?portalDepartments:portalDepartments.filter(d=>d.canManage);
+    ['announcementDepartment','mediaDepartment','pushDepartment'].forEach(id=>{
+      const el=document.getElementById(id);if(el)el.innerHTML=(me.role==='admin'?'<option value="">عمومی / همه مجموعه</option>':'')+managed.map(d=>`<option value="${d.id}">${esc(d.title)}</option>`).join('');
+    });
+    const memberEl=document.getElementById('memberDepartment');if(memberEl)fillDeptSelect(memberEl,false);
+    renderDepartments();
+    const canPost=portalDepartments.some(d=>d.canManage)||me.role==='admin';
+    $('#announcementComposer').classList.toggle('hidden',!canPost);
+    $('#pushComposer').classList.toggle('hidden',!(canPost));
+    $('#adminDepartmentMembers').classList.toggle('hidden',me.role!=='admin');
+    $('#enablePush').classList.remove('hidden');
+    await Promise.all([loadAnnouncements(),loadMedia()]);
+  } catch(e) { console.warn('Portal initialization:',e.message); }
+}
+async function loadAnnouncements() {
+  const rows=await api('/api/announcements');
+  $('#announcementList').innerHTML=rows.map(a=>`<article class="item"><div><strong>${esc(a.title)}</strong><small>${esc(a.department_title||'اطلاعیه عمومی')} · ${esc(a.category||'اطلاعیه')} · ${esc(a.author_name||'مجموعه')}</small><p>${esc(a.body).replace(/\n/g,'<br>')}</p><small>${a.cost_amount?`هزینه: ${fmt(a.cost_amount)} تومان · `:'بدون هزینه اعلام‌شده · '}${a.min_age!==null&&a.min_age!==undefined?`سن: ${fmt(a.min_age)} تا ${a.max_age===null?'':fmt(a.max_age)} · `:''}${esc(a.location||'')}</small>${a.registration_enabled?`<button class="btn secondary" type="button" data-register-announcement="${a.id}" data-title="${esc(a.title)}">ثبت‌نام / اعلام آمادگی</button>`:''}<small>${a.published_at?new Date(a.published_at).toLocaleString('fa-IR'):''}</small></div></article>`).join('')||'<div class="item muted">هنوز اطلاعیه‌ای منتشر نشده است.</div>';
+  $('#announcementList').querySelectorAll('[data-register-announcement]').forEach(button=>button.addEventListener('click',()=>{portalTab('requests');$('#requestForm').elements.kind.value='ثبت‌نام / عضویت';$('#requestForm').elements.subject.value='ثبت‌نام: '+button.dataset.title;$('#requestForm').elements.message.value='سلام، برای شرکت در این برنامه اعلام آمادگی می‌کنم.';}));
+}
+function renderDepartments() {
+  $('#departmentCards').innerHTML=portalDepartments.map(d=>`<article class="item"><div><strong>${esc(d.title)}</strong><small>${esc(d.description||'')}</small><small>${d.canManage?'دسترسی مدیریت یا انتشار دارید':'عضو / مخاطب'}</small></div><span class="status-pill">${d.canManage?'داشبورد مدیریتی':'مشاهده'}</span></article>`).join('');
+}
+$('#portalTabs').querySelectorAll('[data-portal-tab]').forEach(b=>b.addEventListener('click',()=>portalTab(b.dataset.portalTab)));
+$('#announcementForm').addEventListener('submit',async e=>{
+  e.preventDefault();const f=new FormData(e.target),dt=f.get('publishAt');
+  try{
+    const result=await api('/api/announcements',{method:'POST',body:JSON.stringify({
+      departmentId:f.get('departmentId'),title:f.get('title'),body:f.get('body'),category:f.get('category'),
+      audience:f.get('audience'),publishAt:dt?new Date(dt).toISOString():new Date().toISOString(),
+      costAmount:f.get('costAmount'),minAge:f.get('minAge'),maxAge:f.get('maxAge'),location:f.get('location'),
+      registrationDeadline:f.get('registrationDeadline')?new Date(f.get('registrationDeadline')).toISOString():null,
+      registrationEnabled:f.get('registrationEnabled')==='1'
+    })});
+    toast(result.status==='published'?'اطلاعیه منتشر شد.':'اطلاعیه در صف زمان‌بندی قرار گرفت.');
+    e.target.reset();await loadAnnouncements();
+  }catch(err){toast(err.message)}
+});
+$('#requestForm').addEventListener('submit',async e=>{
+  e.preventDefault();const f=new FormData(e.target);
+  try{await api('/api/requests',{method:'POST',body:JSON.stringify({kind:f.get('kind'),departmentId:f.get('departmentId'),subject:f.get('subject'),message:f.get('message')})});e.target.reset();toast('پیام شما ثبت شد.');await loadMyRequests();}
+  catch(err){toast(err.message)}
+});
+async function loadMyRequests(){
+  const rows=await api('/api/requests/mine');
+  const status={new:'جدید',reviewing:'در حال بررسی',answered:'پاسخ داده‌شده',closed:'بسته‌شده'};
+  $('#myRequests').innerHTML=rows.map(r=>`<article class="item"><div><strong>${esc(r.subject)}</strong><small>${esc(r.kind)} · ${esc(r.department_title||'عمومی')} · ${status[r.status]||r.status}</small><p>${esc(r.message)}</p>${r.response?`<p><b>پاسخ مجموعه:</b> ${esc(r.response)}</p>`:''}</div></article>`).join('')||'<div class="item muted">پیامی ثبت نکرده‌اید.</div>';
+}
+async function loadMedia(){
+  const rows=await api('/api/media');
+  $('#mediaList').innerHTML=rows.map(m=>`<article class="item"><div><strong>${esc(m.title)}</strong><small>${esc(m.department_title||'مجموعه')} · ${esc(m.author_name||'')}</small><p>${esc(m.description||'')}</p><a href="${esc(m.media_url)}" target="_blank" rel="noopener noreferrer">مشاهده ${m.media_type==='image'?'تصویر':m.media_type==='video'?'ویدئو':'محتوا'}</a></div></article>`).join('')||'<div class="item muted">هنوز محتوای رسانه‌ای ثبت نشده است.</div>';
+}
+$('#mediaForm').addEventListener('submit',async e=>{
+  e.preventDefault();const f=new FormData(e.target);
+  try{await api('/api/media',{method:'POST',body:JSON.stringify({departmentId:f.get('departmentId'),title:f.get('title'),description:f.get('description'),url:f.get('url'),type:f.get('type'),visibility:f.get('visibility')})});e.target.reset();toast('محتوا ثبت شد.');await loadMedia();}
+  catch(err){toast(err.message)}
+});
+async function loadManagePortal(){
+  const canManage=portalDepartments.filter(d=>d.canManage);
+  $('#departmentManagerPanel').classList.toggle('hidden',!canManage.length);
+  $('#managedDepartments').innerHTML=canManage.map(d=>`<div class="item"><div><strong>${esc(d.title)}</strong><small>سطح دسترسی: ${esc(d.permission||'مدیر مرکزی')}</small></div><span class="status-pill">فعال</span></div>`).join('');
+  $('#requestManagerPanel').classList.toggle('hidden',!(canManage.length||me.role==='admin'));
+  if(canManage.length||me.role==='admin'){
+    try{
+      const rows=await api('/api/requests/manage');
+      $('#managedRequests').innerHTML=rows.map(r=>`<article class="item"><div><strong>${esc(r.subject)}</strong><small>${esc(r.full_name||'')} · ${esc(r.department_title||'عمومی')} · ${esc(r.status)}</small><p>${esc(r.message)}</p><textarea id="response-${r.id}" rows="2" placeholder="پاسخ به درخواست">${esc(r.response||'')}</textarea><select id="status-${r.id}"><option value="new">جدید</option><option value="reviewing">در حال بررسی</option><option value="answered">پاسخ داده شد</option><option value="closed">بسته شد</option></select><button class="btn secondary" type="button" onclick="updatePortalRequest(${r.id})">ثبت پاسخ و وضعیت</button></div></article>`).join('')||'<div class="item muted">درخواستی برای بررسی وجود ندارد.</div>';
+      rows.forEach(r=>{const el=$(`#status-${r.id}`);if(el)el.value=r.status;});
+    }catch(err){$('#managedRequests').innerHTML=`<p class="muted">${esc(err.message)}</p>`;}
+  }
+  $('#pushComposer').classList.toggle('hidden',!(canManage.length||me.role==='admin'));
+}
+window.updatePortalRequest=async id=>{
+  try{await api(`/api/requests/${id}`,{method:'PATCH',body:JSON.stringify({status:$(`#status-${id}`).value,response:$(`#response-${id}`).value})});toast('درخواست به‌روزرسانی شد.');await loadManagePortal();}
+  catch(e){toast(e.message)}
+};
+$('#departmentMemberForm').addEventListener('submit',async e=>{
+  e.preventDefault();const f=new FormData(e.target),id=f.get('departmentId');
+  try{await api(`/api/admin/departments/${id}/members`,{method:'POST',body:JSON.stringify({personId:f.get('personId'),permission:f.get('permission')})});e.target.reset();toast('دسترسی واحد ثبت شد.');}
+  catch(err){toast(err.message)}
+});
+$('#pushForm').addEventListener('submit',async e=>{
+  e.preventDefault();const f=new FormData(e.target);
+  try{const r=await api('/api/push/send',{method:'POST',body:JSON.stringify({departmentId:f.get('departmentId'),title:f.get('title'),body:f.get('body')})});toast(r.configured?`اعلان ارسال شد؛ ${fmt(r.sent)} دستگاه از ${fmt(r.recipients)} دریافت‌کننده.`:'کلیدهای اعلان در تنظیمات Cloudflare ثبت نشده‌اند.');}
+  catch(err){toast(err.message)}
+});
+function urlB64ToUint8Array(base64String){
+  const padding='='.repeat((4-base64String.length%4)%4),base64=(base64String+padding).replace(/-/g,'+').replace(/_/g,'/');
+  const raw=atob(base64);return Uint8Array.from([...raw].map(c=>c.charCodeAt(0)));
+}
+$('#enablePush').addEventListener('click',async()=>{
+  try{
+    if(!('serviceWorker' in navigator)||!('PushManager' in window))throw new Error('این مرورگر اعلان وب را پشتیبانی نمی‌کند.');
+    const {publicKey}=await api('/api/push/public-key');
+    if(!publicKey)throw new Error('کلید عمومی اعلان در تنظیمات سرور ثبت نشده است.');
+    const permission=await Notification.requestPermission();
+    if(permission!=='granted')throw new Error('اجازه اعلان داده نشد.');
+    const reg=await navigator.serviceWorker.register('/sw.js');
+    let sub=await reg.pushManager.getSubscription();
+    if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:urlB64ToUint8Array(publicKey)});
+    await api('/api/push/subscribe',{method:'POST',body:JSON.stringify(sub)});
+    toast('اعلان گوشی برای این حساب فعال شد.');
+  }catch(err){toast(err.message)}
+});
+
 boot();
