@@ -163,6 +163,8 @@ async function loadPortal() {
     const memberEl=document.getElementById('memberDepartment');if(memberEl)fillDeptSelect(memberEl,false);
     renderDepartments();
     const canPost=portalDepartments.some(d=>d.canManage)||me.role==='admin';
+    const manageNav=document.querySelector('[data-portal-tab="manage"]');
+    if(manageNav)manageNav.classList.toggle('hidden',!canPost);
     $('#announcementComposer').classList.toggle('hidden',!canPost);
     $('#pushComposer').classList.toggle('hidden',!(canPost));
     $('#adminDepartmentMembers').classList.toggle('hidden',me.role!=='admin');
@@ -178,7 +180,7 @@ async function loadAnnouncements() {
 function renderDepartments() {
   $('#departmentCards').innerHTML=portalDepartments.map(d=>`<article class="item"><div><strong>${esc(d.title)}</strong><small>${esc(d.description||'')}</small><small>${d.canManage?'دسترسی مدیریت یا انتشار دارید':'عضو / مخاطب'}</small></div><span class="status-pill">${d.canManage?'داشبورد مدیریتی':'مشاهده'}</span></article>`).join('');
 }
-$('#portalTabs').querySelectorAll('[data-portal-tab]').forEach(b=>b.addEventListener('click',()=>portalTab(b.dataset.portalTab)));
+document.querySelectorAll('[data-portal-tab]').forEach(b=>b.addEventListener('click',()=>portalTab(b.dataset.portalTab)));
 $('#announcementForm').addEventListener('submit',async e=>{
   e.preventDefault();const f=new FormData(e.target),dt=f.get('publishAt');
   try{
@@ -237,8 +239,15 @@ $('#departmentMemberForm').addEventListener('submit',async e=>{
 });
 $('#pushForm').addEventListener('submit',async e=>{
   e.preventDefault();const f=new FormData(e.target);
-  try{const r=await api('/api/push/send',{method:'POST',body:JSON.stringify({departmentId:f.get('departmentId'),title:f.get('title'),body:f.get('body')})});toast(r.configured?`اعلان ارسال شد؛ ${fmt(r.sent)} دستگاه از ${fmt(r.recipients)} دریافت‌کننده.`:'کلیدهای اعلان در تنظیمات Cloudflare ثبت نشده‌اند.');}
-  catch(err){toast(err.message)}
+  const button=e.submitter; if(button)button.disabled=true;
+  try{
+    const r=await api('/api/push/send',{method:'POST',body:JSON.stringify({departmentId:f.get('departmentId'),title:f.get('title'),body:f.get('body')})});
+    if(!r.configured) throw new Error('تنظیمات اعلان ناقص است. در Cloudflare باید هر سه Secret با نام‌های '+(r.missing||[]).join('، ')+' ثبت شوند.');
+    if(!r.subscriptions) toast(`ارسالی انجام نشد؛ از ${fmt(r.recipients)} مخاطب، هیچ‌کدام اعلان گوشی را فعال نکرده‌اند.`);
+    else if(r.failed) toast(`ارسال موفق: ${fmt(r.sent)} از ${fmt(r.attempted)} دستگاه؛ ناموفق: ${fmt(r.failed)}. جزئیات در لاگ Worker است.`);
+    else toast(`اعلان با موفقیت به ${fmt(r.sent)} دستگاه از ${fmt(r.recipients)} مخاطب تحویل سرویس اعلان شد.`);
+  } catch(err){toast(err.message)}
+  finally{if(button)button.disabled=false;}
 });
 function urlB64ToUint8Array(base64String){
   const padding='='.repeat((4-base64String.length%4)%4),base64=(base64String+padding).replace(/-/g,'+').replace(/_/g,'/');
@@ -247,13 +256,22 @@ function urlB64ToUint8Array(base64String){
 $('#enablePush').addEventListener('click',async()=>{
   try{
     if(!('serviceWorker' in navigator)||!('PushManager' in window))throw new Error('این مرورگر اعلان وب را پشتیبانی نمی‌کند.');
-    const {publicKey}=await api('/api/push/public-key');
-    if(!publicKey)throw new Error('کلید عمومی اعلان در تنظیمات سرور ثبت نشده است.');
+    const config=await api('/api/push/public-key');
+    const publicKey=config.publicKey;
+    if(!config.configured || !publicKey)throw new Error('تنظیمات اعلان در Cloudflare ناقص است. Secretهای لازم: '+(config.missing||['VAPID_PUBLIC_KEY']).join('، ')+'. مدیر سامانه باید آن‌ها را در Worker ثبت کند.');
     const permission=await Notification.requestPermission();
     if(permission!=='granted')throw new Error('اجازه اعلان داده نشد.');
-    const reg=await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.register('/sw.js');
+    const reg=await navigator.serviceWorker.ready;
+    const applicationServerKey=urlB64ToUint8Array(publicKey);
     let sub=await reg.pushManager.getSubscription();
-    if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:urlB64ToUint8Array(publicKey)});
+    if(sub){
+      const currentKey=sub.options?.applicationServerKey;
+      const sameKey=currentKey && currentKey.byteLength===applicationServerKey.byteLength &&
+        applicationServerKey.every((value,index)=>value===new Uint8Array(currentKey)[index]);
+      if(!sameKey){await sub.unsubscribe();sub=null;}
+    }
+    if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey});
     await api('/api/push/subscribe',{method:'POST',body:JSON.stringify(sub)});
     toast('اعلان گوشی برای این حساب فعال شد.');
   }catch(err){toast(err.message)}

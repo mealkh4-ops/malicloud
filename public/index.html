@@ -59,13 +59,16 @@
 
 <section id="portalModules" class="card" style="margin-top:24px">
   <div class="section-title"><div><div class="eyebrow">سامانه جامع فرهنگی</div><h2>فضای مجموعه</h2></div><button id="enablePush" class="btn secondary" type="button">🔔 فعال‌سازی اعلان گوشی</button></div>
-  <div class="tabs" id="portalTabs">
-    <button class="tab active" data-portal-tab="announcements">اطلاعیه‌ها</button>
-    <button class="tab" data-portal-tab="departments">واحدها و داشبوردها</button>
-    <button class="tab" data-portal-tab="requests">درخواست و انتقاد</button>
-    <button class="tab" data-portal-tab="media">گزارش تصویری</button>
-    <button class="tab" data-portal-tab="manage">مدیریت واحد</button>
-  </div>
+  <div class="portal-layout">
+  <aside class="portal-sidebar" aria-label="منوی بخش‌های سامانه">
+    <div class="sidebar-caption">منوی بخش‌ها</div>
+    <button type="button" class="portal-nav active" data-portal-tab="announcements">📢 اطلاعیه‌ها</button>
+    <button type="button" class="portal-nav" data-portal-tab="departments">🏢 واحدها و داشبوردها</button>
+    <button type="button" class="portal-nav" data-portal-tab="requests">✉️ درخواست و انتقاد</button>
+    <button type="button" class="portal-nav" data-portal-tab="media">🖼️ گزارش تصویری</button>
+    <button type="button" class="portal-nav" data-portal-tab="manage">⚙️ مدیریت واحد</button>
+  </aside>
+  <div class="portal-content">
   <section id="portal-announcements" class="portal-panel">
     <div id="announcementList" class="stack"></div>
     <div id="announcementComposer" class="card hidden" style="margin-top:18px">
@@ -150,6 +153,8 @@
       <p class="muted">ارسال فقط به کاربرانی انجام می‌شود که اعلان گوشی را فعال کرده باشند.</p>
     </div>
   </section>
+  </div>
+</div>
 </section>
 
 <dialog id="personEditDialog" class="person-dialog">

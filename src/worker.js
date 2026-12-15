@@ -194,31 +194,43 @@ async function canViewDept(env,user,departmentId) {
 }
 function safeJson(value) { try { return JSON.parse(value); } catch { return null; } }
 async function sendPushToPeople(env,personIds,payload) {
-  if(!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY || !env.VAPID_SUBJECT) return {sent:0,configured:false};
-  const ids=[...new Set(personIds.map(Number).filter(Boolean))];
-  if(!ids.length) return {sent:0,configured:true};
+  const missing=[];
+  if(!env.VAPID_PUBLIC_KEY) missing.push('VAPID_PUBLIC_KEY');
+  if(!env.VAPID_PRIVATE_KEY) missing.push('VAPID_PRIVATE_KEY');
+  if(!env.VAPID_SUBJECT) missing.push('VAPID_SUBJECT');
+  if(missing.length) return {sent:0,attempted:0,failed:0,subscriptions:0,configured:false,missing};
+  const ids=[...new Set((personIds||[]).map(Number).filter(Number.isSafeInteger).filter(x=>x>0))];
+  if(!ids.length) return {sent:0,attempted:0,failed:0,subscriptions:0,configured:true,missing:[]};
   const placeholders=ids.map(()=>'?').join(',');
   const subs=await all(env.DB,`SELECT id,person_id,endpoint,subscription_json FROM push_subscriptions WHERE person_id IN (${placeholders})`,...ids);
-  let sent=0;
+  let sent=0,failed=0,expired=0;
+  const errors=[];
   for(const s of subs) {
     try {
       const subscription=safeJson(s.subscription_json);
-      if(!subscription) throw new Error('bad subscription');
+      if(!subscription?.endpoint || !subscription?.keys?.p256dh || !subscription?.keys?.auth) throw new Error('اشتراک ذخیره‌شده ناقص است');
       const req=await buildPushPayload({data:JSON.stringify(payload),options:{ttl:3600}},subscription,{
         subject:env.VAPID_SUBJECT,publicKey:env.VAPID_PUBLIC_KEY,privateKey:env.VAPID_PRIVATE_KEY
       });
       const response=await fetch(subscription.endpoint,req);
       if(response.status===404 || response.status===410) {
+        expired++;
         await run(env.DB,'DELETE FROM push_subscriptions WHERE id=?',s.id);
       } else if(!response.ok) {
+        failed++;
+        errors.push({status:response.status});
         console.warn('Push provider rejected subscription',response.status);
       } else {
         sent++;
         await run(env.DB,'UPDATE push_subscriptions SET last_used_at=? WHERE id=?',nowIso(),s.id);
       }
-    } catch(e) { console.warn('Push delivery failed:',e.message); }
+    } catch(e) {
+      failed++;
+      errors.push({message:String(e?.message||e).slice(0,180)});
+      console.warn('Push delivery failed:',e?.message||e);
+    }
   }
-  return {sent,configured:true};
+  return {sent,attempted:subs.length,failed,expired,subscriptions:subs.length,configured:true,missing:[],errors:errors.slice(0,5)};
 }
 async function publishAnnouncement(env,announcementId) {
   const a=await first(env.DB,'SELECT * FROM announcements WHERE id=?',announcementId);
@@ -346,7 +358,13 @@ app.post('/api/media',requireAuth,async c=>{
     dept||null,u.id,title,String(b.description||''),url,['image','video','link'].includes(b.type)?b.type:'link',b.visibility==='members'?'members':'public',nowIso());
   return json(c,{ok:true,id:r.meta.last_row_id});
 });
-app.get('/api/push/public-key',requireAuth,c=>json(c,{publicKey:c.env.VAPID_PUBLIC_KEY||null}));
+app.get('/api/push/public-key',requireAuth,c=>{
+  const env=c.env,missing=[];
+  if(!env.VAPID_PUBLIC_KEY)missing.push('VAPID_PUBLIC_KEY');
+  if(!env.VAPID_PRIVATE_KEY)missing.push('VAPID_PRIVATE_KEY');
+  if(!env.VAPID_SUBJECT)missing.push('VAPID_SUBJECT');
+  return json(c,{publicKey:env.VAPID_PUBLIC_KEY||null,configured:missing.length===0,missing});
+});
 app.post('/api/push/subscribe',requireAuth,async c=>{
   const u=c.get('user'),sub=await c.req.json();
   if(!sub?.endpoint || !sub?.keys?.p256dh || !sub?.keys?.auth || !String(sub.endpoint).startsWith('https://'))
@@ -372,7 +390,7 @@ app.post('/api/push/send',requireAuth,async c=>{
   if(dept)ids=(await all(db(c),'SELECT person_id id FROM department_members WHERE department_id=?',dept)).map(x=>x.id);
   else ids=(await all(db(c),'SELECT id FROM people WHERE active=1')).map(x=>x.id);
   const result=await sendPushToPeople(c.env,ids,{title,body,url:'/'});
-  return json(c,{ok:true,recipients:ids.length,sent:result.sent,configured:result.configured});
+  return json(c,{ok:true,recipients:ids.length,...result});
 });
 app.get('/api/admin/notifications/log',requireAdmin,async c=>json(c,await all(db(c),`SELECT n.*,a.title FROM notification_log n LEFT JOIN announcements a ON a.id=n.announcement_id ORDER BY n.created_at DESC LIMIT 100`)));
 
